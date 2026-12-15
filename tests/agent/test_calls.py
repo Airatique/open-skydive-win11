@@ -22,11 +22,15 @@ def test_the_newest_progress_check_gives_way_to_speech():
     assert check_to_supersede([call(1), call(2), call(3, for_speech=True)]).id == 2
 
 
+def test_a_reconcile_gives_way_only_when_no_plain_check_is_open():
+    assert check_to_supersede([call(1), call(2, conflicts=["reconcile"])]).id == 1
+    assert check_to_supersede([call(2, conflicts=["reconcile"])]).id == 2
+
+
 @pytest.mark.parametrize(
     "changes",
     [
         {"for_speech": True},
-        {"conflicts": ["reconcile"]},
         {"taken": {"a": ACTION}},
         {"owed": True},
         {"superseded": True},

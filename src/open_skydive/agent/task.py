@@ -350,7 +350,8 @@ class Task:
             )
 
     def _can_reconcile(self) -> bool:
-        return bool(self._conflicts) and not any(call.conflicts for call in self._calls.values())
+        open_calls = (call for call in self._calls.values() if not call.superseded)
+        return bool(self._conflicts) and not any(call.conflicts for call in open_calls)
 
     async def _schedule(self, observation: Observation) -> None:
         self._route_messages()
@@ -381,6 +382,7 @@ class Task:
         assert call.future is not None
         call.superseded, call.declined, call.failure = True, True, SUPERSEDED_NOTE
         call.future.cancel()
+        self._conflicts[:0] = call.conflicts or []
         self._record.event(EventKind.PROPOSAL, **call.fields, decision="superseded")
 
     def _needs_check(self, observation: Observation) -> bool:
