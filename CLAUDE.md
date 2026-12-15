@@ -53,4 +53,4 @@ To update the pin, fetch in `dexter/` and check out the intended commit there. R
 - Keep private Steelman packages out of the environment and imports. See the import rules in `pyproject.toml` and the dependency checks in `tests/test_dependencies.py`.
 - For concurrency changes, run `uv run pytest tests/agent/test_plan.py tests/agent/test_task.py tests/test_app.py`. Check which actions reached Dexter and which inputs were released.
 - A live run sends real mouse and keyboard events. Keep other work off the target screen.
-- `uv run python -m open_skydive.bundle` replaces the app bundle in `~/Applications` by default. The launcher depends on this checkout and its virtual environment. The command resets the app's screen recording, accessibility, input monitoring and microphone permissions.
+- `uv run python -m open_skydive.bundle` replaces the app bundle in `~/Applications` by default. The launcher depends on this checkout and its virtual environment. It signs the app with the `OpenSkydive Local Signing` certificate from the login keychain, so macOS keeps the app's permissions across rebuilds. `uv run python -m open_skydive.signing` creates that certificate once.
