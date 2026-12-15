@@ -71,6 +71,7 @@ TYPING_HOLD = "the user typing"
 QUESTION_HOLD = "an answer to the question"
 APPROVED = "approved"
 REJECTED = "rejected"
+POINTER_READY = "ready"
 CANCELLED = "cancelled"
 IMAGE_TOKEN_SIDE = 28
 IMAGE_MAX_SIDE = 2576
@@ -369,6 +370,10 @@ class Observation:
     steps: tuple[BatchStep, ...] = ()
     windows: tuple[WindowInfo, ...] = ()
 
+    @property
+    def pointer_ready(self) -> bool:
+        return self.pointer == POINTER_READY
+
     @cached_property
     def frame(self) -> Frame:
         return self.fetch_frame()
@@ -477,7 +482,7 @@ def describe_action(action: DesktopAction) -> str:
 
 def pointer_line(state: SessionState) -> str:
     if state.phase is Phase.READY:
-        return "ready"
+        return POINTER_READY
     return f"unavailable, {state.shown()}"
 
 

@@ -22,7 +22,7 @@ from open_skydive.adapters.mac import (
     name_process,
 )
 from open_skydive.agent.conversation import Conversation, Instruction
-from open_skydive.agent.event import TaskEvent
+from open_skydive.agent.event import PointerNotices, TaskEvent
 from open_skydive.agent.model import Model
 from open_skydive.agent.reply import load_prompt, reply_schema
 from open_skydive.agent.task import CONFIRM_VERDICTS, Task
@@ -136,6 +136,7 @@ class App(QObject):
         self._make_conversation = make_conversation
         self._sequences = sequences
         self._check_dexter = check_dexter
+        self.pointer_notices = PointerNotices()
         self._utterance_pcm: dict[int, bytes] = {}
         self._conversation = make_conversation()
         self._run: Run | None = None
@@ -188,7 +189,7 @@ class App(QObject):
 
     @Slot(object)
     def _show_dexter_check(self, text: str | None) -> None:
-        if text is not None and not self._closed:
+        if text is not None and not self._closed and self.pointer_notices.claim():
             self._panel.notify(text)
 
     def start(self) -> None:
@@ -801,6 +802,7 @@ def main() -> None:
             settings.timings,
             record,
             max_calls=settings.max_model_calls,
+            pointer_notices=app.pointer_notices,
             restore_focus=lambda: app.restore_focus_from_task(),
         )
 

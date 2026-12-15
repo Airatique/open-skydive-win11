@@ -36,6 +36,7 @@ from vla_protocol import Rect
 
 from open_skydive import desktop as desktop_module
 from open_skydive.agent.conversation import Conversation, Instruction
+from open_skydive.agent.event import PointerNotices
 from open_skydive.agent.model import ModelReply, Verdict, VerdictReading
 from open_skydive.agent.reply import (
     ClickAction,
@@ -871,6 +872,7 @@ class Confirming:
             TIMINGS,
             record,
             max_calls=2,
+            pointer_notices=PointerNotices(),
             restore_focus=lambda: self.focus_calls.append(rig.typed()),
         )
         self.events = []

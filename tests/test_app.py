@@ -471,6 +471,16 @@ def test_the_dexter_check_runs_in_the_background_and_shows_its_problem(rig, qtbo
     qtbot.waitUntil(lambda: rig.dexter_check.text in rig.panel.notices, timeout=5000)
 
 
+def test_the_dexter_check_stays_quiet_when_a_task_already_said_dexter_is_unavailable(rig, qtbot):
+    rig.dexter_check.text = "Dexter is off because DEXTER_SERVER_URL is not set."
+    rig.dexter_check.gate.clear()
+    rig.app.start()
+    assert rig.app.pointer_notices.claim()
+    rig.dexter_check.gate.set()
+    qtbot.wait(200)
+    assert rig.dexter_check.text not in rig.panel.notices
+
+
 def test_a_failed_dexter_check_shows_its_error(rig, qtbot):
     rig.dexter_check.error = RuntimeError("probe exploded")
     rig.app.start()
@@ -1595,6 +1605,7 @@ class StubObservation:
     confirming: object = None
     steps: tuple = ()
     pointer_problem: object = None
+    pointer_ready: bool = False
 
     @property
     def key(self):
@@ -1799,6 +1810,7 @@ def build_stack(qtbot, monkeypatch, tmp_path):
                 settings.timings,
                 record,
                 max_calls=settings.max_model_calls,
+                pointer_notices=app.pointer_notices,
                 restore_focus=app.restore_focus_from_task,
             )
 

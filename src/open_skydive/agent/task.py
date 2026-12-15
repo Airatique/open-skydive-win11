@@ -143,6 +143,7 @@ class Task:
         record: TaskRecord,
         *,
         max_calls: int,
+        pointer_notices: PointerNotices,
         restore_focus: Callable[[], None] | None = None,
     ) -> None:
         self._desktop = desktop
@@ -171,7 +172,7 @@ class Task:
         self._origins: dict[str, dict] = {}
         self._conflicts: list[Conflict] = []
         self._running = False
-        self._pointer_notices = PointerNotices()
+        self._pointer_notices = pointer_notices
         self._ended_batch = False
         self._refresh = False
         self._consumed = 0
@@ -361,7 +362,7 @@ class Task:
         observation = await self._call(self._desktop.observe, wait)
         self._refresh = False
         self._record_observation(observation)
-        if (notice := self._pointer_notices.event_for(observation.pointer_problem)) is not None:
+        if (notice := self._pointer_notices.event_for(observation)) is not None:
             self._emit(notice)
         self._track_progress(await self._call(self._desktop.board))
         self._track_confirm(observation)

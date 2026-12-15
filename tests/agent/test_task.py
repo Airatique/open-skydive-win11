@@ -16,6 +16,7 @@ from vla_client.session import Phase, PointerHow
 
 import open_skydive.agent.task as task_module
 from open_skydive.agent.conversation import Conversation, Instruction
+from open_skydive.agent.event import PointerNotices, TaskEvent
 from open_skydive.agent.model import ModelError, ModelReply, Verdict, VerdictReading
 from open_skydive.agent.reply import load_prompt, parse_reply, reply_schema
 from open_skydive.desktop import ActionRefused, BatchStep, Desktop, PointerProblem
@@ -98,6 +99,7 @@ class Observation:
     refusals: tuple = ()
     held: str | None = None
     pointer_problem: PointerProblem | None = None
+    pointer_ready: bool = False
     confirming: object = None
     steps: tuple = ()
 
@@ -347,8 +349,15 @@ class Harness:
             self.conversation = Conversation(load_prompt(), reply_schema())
         self.model.log = getattr(self.desktop, "calls", [])
         self.record = record
+        self.pointer_notices = PointerNotices()
         self.task = task_module.Task(
-            self.desktop, self.model, self.conversation, TIMINGS, record, max_calls=max_calls
+            self.desktop,
+            self.model,
+            self.conversation,
+            TIMINGS,
+            record,
+            max_calls=max_calls,
+            pointer_notices=self.pointer_notices,
         )
         self.events = []
         self.phases = []
@@ -774,7 +783,13 @@ async def test_a_failed_release_is_reported_before_the_stop_event(h):
 def test_stop_before_the_task_runs_yields_one_stop_event(task_record):
     desktop = FakeDesktop()
     task = task_module.Task(
-        desktop, ScriptedModel(), FakeConversation(), TIMINGS, task_record, max_calls=2
+        desktop,
+        ScriptedModel(),
+        FakeConversation(),
+        TIMINGS,
+        task_record,
+        max_calls=2,
+        pointer_notices=PointerNotices(),
     )
     task.stop()
     events = []
@@ -802,12 +817,12 @@ async def test_mouse_takeover_ends_the_task_with_an_error(h):
 
 
 @scenario
-async def test_an_unavailable_pointer_shows_one_notice_per_phase(h):
+async def test_an_unavailable_pointer_shows_one_notice_until_it_is_ready_again(h):
     def notices():
         return [e.text for e in h.events if e.kind == "notice"]
 
-    async def observed(problem):
-        h.desktop.current = Observation(running=True, pointer_problem=problem)
+    async def observed(problem, ready=False):
+        h.desktop.current = Observation(running=True, pointer_problem=problem, pointer_ready=ready)
         seen = len(h.desktop.waits)
         await h.until(lambda: len(h.desktop.waits) >= seen + 2, "two observations")
 
@@ -815,12 +830,26 @@ async def test_an_unavailable_pointer_shows_one_notice_per_phase(h):
     h.task.send(instruction("Write a title"), None)
     await h.model_called(1)
     await observed(PointerProblem(Phase.OPENING, "place 2 in the queue"))
-    await observed(PointerProblem(Phase.OPENING, "place 1 in the queue"))
-    assert notices() == ["place 2 in the queue"]
     await observed(PointerProblem(Phase.LOCAL, "no free worker came"))
     await observed(None)
     await observed(PointerProblem(Phase.LOCAL, "the link dropped"))
-    assert notices() == ["place 2 in the queue", "no free worker came", "the link dropped"]
+    assert notices() == ["place 2 in the queue"]
+    await observed(None, ready=True)
+    await observed(PointerProblem(Phase.LOCAL, "the link dropped again"))
+    assert notices() == ["place 2 in the queue", "the link dropped again"]
+
+
+def test_pointer_notices_are_shared_by_tasks_and_the_startup_check():
+    notices = PointerNotices()
+    problem = PointerProblem(Phase.LOCAL, "no Dexter server is set")
+
+    assert notices.claim()
+    assert notices.event_for(Observation(pointer_problem=problem)) is None
+    assert notices.event_for(Observation(pointer_ready=True)) is None
+    assert notices.event_for(Observation(pointer_problem=problem)) == TaskEvent(
+        "notice", problem.text
+    )
+    assert not notices.claim()
 
 
 @scenario
