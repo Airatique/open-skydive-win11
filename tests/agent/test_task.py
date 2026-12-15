@@ -1541,7 +1541,7 @@ async def test_each_streamed_action_plays_before_the_reply_ends(h):
 
 
 @scenario
-async def test_a_stream_tail_plays_after_the_streamed_steps_finished_and_a_stale_check_adds_nothing(
+async def test_a_check_started_before_a_stream_tail_goes_to_reconcile_and_adds_nothing(
     h,
 ):
     h.task.send(instruction("Write a title"), None)
