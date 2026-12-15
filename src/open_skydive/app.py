@@ -37,8 +37,8 @@ from open_skydive.session_record import (
     SoundFormat,
     TaskRecord,
 )
-from open_skydive.single_instance import AlreadyRunning, default_lock_path, hold_single_instance
 from open_skydive.settings import Settings, SettingsError
+from open_skydive.single_instance import AlreadyRunning, default_lock_path, hold_single_instance
 from open_skydive.voice.endpoint import Endpoint, new_instruction_id
 from open_skydive.voice.microphone import SAMPLE_BYTES, SAMPLE_RATE, Microphone
 from open_skydive.voice.transcription import SpeechUpdate, Transcriber, TranscriptionFailure
@@ -183,6 +183,7 @@ class App(QObject):
             self._mac.start(self._settings.listen_shortcut, self.toggle_listening, self.stop)
         except STARTUP_ERRORS as error:
             self._startup_error = str(error)
+            logger.error("startup stopped: %s", self._startup_error)
             self._panel.notify(self._startup_error)
 
     def _read_show_batch_steps(self) -> bool:
