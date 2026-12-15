@@ -1,12 +1,16 @@
+import sys
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
 
-from open_skydive.voice import transcription
+from open_skydive.voice.backends import BackendUnavailable, load_backend
 from open_skydive.voice.microphone import SAMPLE_RATE
-from open_skydive.voice.transcription import GIGAAM_MODEL, TranscriptionError, Word
+from open_skydive.voice.transcription import TranscriptionError, Word
+
+MODULE = "open_skydive.voice.backends.gigaam"
 
 
 def result(text="", start=0.0, end=0.2):
@@ -17,17 +21,23 @@ def result(text="", start=0.0, end=0.2):
 @pytest.fixture
 def sdk(monkeypatch):
     sdk = Mock()
-    modules = {"gigaam": sdk, "torch": SimpleNamespace(from_numpy=np.asarray)}
-    monkeypatch.setattr(transcription, "import_module", modules.__getitem__)
-    return sdk
+    sdk.load_model.return_value.heads = {"e2e": Mock(), "raw": Mock()}
+    monkeypatch.setitem(sys.modules, "gigaam", sdk)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=np.asarray))
+    sys.modules.pop(MODULE, None)
+    yield sdk
+    sys.modules.pop(MODULE, None)
+
+
+def load(model="v4_rnnt"):
+    return import_module(MODULE).load(model)
 
 
 def test_repeated_and_skipped_snapshots_feed_each_sample_once(sdk):
     stream = sdk.GigaAMStreaming.return_value
     stream.transcribe_partial.side_effect = [result(), result("Открой")]
     stream.flush.return_value = result("Safari.", 0.3, 0.7)
-    start = transcription._load_backend(GIGAAM_MODEL)
-    speech = start(7)
+    speech = load()(7)
     pcm = np.arange(SAMPLE_RATE, dtype="<i2").tobytes()
     first = speech.advance(pcm[:9600], final=False)
     assert first.stable == ()
@@ -47,27 +57,50 @@ def test_repeated_and_skipped_snapshots_feed_each_sample_once(sdk):
 
 
 def test_interleaved_utterances_share_weights_but_keep_separate_state(sdk):
-    left, right = Mock(), Mock()
-    sdk.GigaAMStreaming.side_effect = [left, right]
+    check, left, right = Mock(), Mock(), Mock()
+    sdk.GigaAMStreaming.side_effect = [check, left, right]
     for stream, text in [(left, "Да."), (right, "Нет.")]:
         stream.transcribe_partial.return_value = result()
         stream.flush.return_value = result(text)
-    start = transcription._load_backend(GIGAAM_MODEL)
+    start = load("multilingual_v2_rnnt")
     first, second = start(1), start(2)
     pcm = bytes(9600)
     first.advance(pcm, final=False)
     assert second.advance(pcm, final=True).text == "Нет."
     assert first.advance(pcm, final=True).text == "Да."
-    sdk.load_model.assert_called_once_with("v4_rnnt", device="cpu", fp16_encoder=False)
+    sdk.load_model.assert_called_once_with("multilingual_v2_rnnt", device="cpu", fp16_encoder=False)
     expected = call(sdk.load_model.return_value, future_context_ms=640, word_timestamps=True)
-    assert sdk.GigaAMStreaming.call_args_list == [expected, expected]
+    assert sdk.GigaAMStreaming.call_args_list == [expected, expected, expected]
+    check.transcribe_partial.assert_not_called()
 
 
 def test_empty_final_and_inference_failure(sdk):
-    start = transcription._load_backend(GIGAAM_MODEL)
+    start = load()
     assert start(1).advance(b"", final=True).text == ""
     stream = sdk.GigaAMStreaming.return_value
     stream.flush.assert_not_called()
     stream.transcribe_partial.side_effect = RuntimeError("decoder failed")
     with pytest.raises(TranscriptionError, match="decoder failed"):
         start(2).advance(bytes(9600), final=True)
+
+
+def test_a_model_without_a_punctuated_head_fails_at_load(sdk):
+    sdk.load_model.return_value.heads = {"raw": Mock()}
+
+    with pytest.raises(TranscriptionError, match="v4_ctc has no e2e head"):
+        load("v4_ctc")
+
+
+def test_a_model_that_cannot_stream_fails_at_load(sdk):
+    sdk.GigaAMStreaming.side_effect = ValueError("Streaming requires Conv1d subsampling.")
+
+    with pytest.raises(TranscriptionError, match="Conv1d subsampling"):
+        load("v3_e2e_rnnt")
+
+
+def test_a_missing_sdk_names_the_install_command(monkeypatch):
+    monkeypatch.setitem(sys.modules, "gigaam", None)
+    sys.modules.pop(MODULE, None)
+
+    with pytest.raises(BackendUnavailable, match="needs gigaam. Run: uv sync --extra gigaam"):
+        load_backend("gigaam", "v4_rnnt")

@@ -107,3 +107,6 @@ dev = [
     "ruff==0.15.6",
     "ty>=0.0.74",
 ]
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["gigaam", "torch", "mlx_whisper", "mlx_whisper.**"]

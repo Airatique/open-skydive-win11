@@ -2,14 +2,13 @@ import queue
 import threading
 from collections import deque
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 
-from open_skydive.voice import transcription
+from open_skydive.voice.backends import parakeet
 from open_skydive.voice.microphone import SAMPLE_RATE
 from open_skydive.voice.transcription import (
     Transcriber,
@@ -462,12 +461,8 @@ class FakeModel:
 @pytest.fixture(autouse=True)
 def fake_model(monkeypatch):
     FakeModel.instances = []
-    modules = {
-        "parakeet_mlx": SimpleNamespace(from_pretrained=FakeModel),
-        "mlx.core": SimpleNamespace(array=np.array),
-        "parakeet_mlx.audio": SimpleNamespace(get_logmel=lambda audio, config: audio),
-    }
-    monkeypatch.setattr(transcription, "import_module", modules.__getitem__)
+    monkeypatch.setattr(parakeet, "from_pretrained", FakeModel)
+    monkeypatch.setattr(parakeet, "get_logmel", lambda audio, config: np.array(audio))
     return FakeModel
 
 
@@ -493,7 +488,7 @@ def transcriber():
     created = []
 
     def make():
-        instance = Transcriber(MODEL_ID)
+        instance = Transcriber(lambda: parakeet.load(MODEL_ID))
         created.append(instance)
         return instance, FakeModel.instances[-1], Collector(instance)
 
@@ -513,10 +508,10 @@ def test_a_model_that_fails_to_load_fails_the_constructor(monkeypatch):
     def broken(model_id):
         raise OSError(f"no such model {model_id}")
 
-    monkeypatch.setattr(transcription.import_module("parakeet_mlx"), "from_pretrained", broken)
+    monkeypatch.setattr(parakeet, "from_pretrained", broken)
 
     with pytest.raises(OSError, match="no such model"):
-        Transcriber(MODEL_ID)
+        Transcriber(lambda: parakeet.load(MODEL_ID))
 
 
 def test_one_model_serves_every_utterance(transcriber):

@@ -5,19 +5,14 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from importlib import import_module
-from typing import TYPE_CHECKING, Any
+from typing import Protocol
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
-from open_skydive.voice.microphone import SAMPLE_BYTES, SAMPLE_RATE
-
-if TYPE_CHECKING:
-    from parakeet_mlx.alignment import AlignedToken
+from open_skydive.voice.microphone import SAMPLE_RATE
 
 INT16_FULL_SCALE = 32768.0
-WORD_START = " "
 OVERLAP_TOLERANCE_S = 0.1
 DUPLICATE_WINDOW_S = 1.0
 MAX_DUPLICATE_WORDS = 5
@@ -70,94 +65,6 @@ class Job:
     final: bool
 
 
-GIGAAM_MODEL = "gigaam:v4_rnnt"
-GIGAAM_CONTEXT_MS = 640
-
-
-class GigaAMUtterance:
-    """Feed only the unseen suffix of each cumulative microphone snapshot."""
-
-    def __init__(self, utterance_id: int, stream: Any, to_tensor: Callable) -> None:
-        self._id = utterance_id
-        self._stream = stream
-        self._to_tensor = to_tensor
-        self._offset = 0
-        self._revision = 0
-        self._words: list[Word] = []
-
-    def advance(self, pcm: bytes, *, final: bool) -> SpeechUpdate:
-        if len(pcm) < self._offset:
-            raise TranscriptionError("GigaAM received a shorter microphone snapshot")
-        try:
-            if len(pcm) > self._offset:
-                samples = _decode_samples(memoryview(pcm)[self._offset :])
-                self._append(self._stream.transcribe_partial(self._to_tensor(samples)))
-                self._offset = len(pcm)
-            if final and self._offset:
-                self._append(self._stream.flush())
-        except Exception as error:
-            raise TranscriptionError(f"GigaAM streaming failed: {error}") from error
-        self._revision += 1
-        return SpeechUpdate(
-            self._id,
-            self._revision,
-            tuple(self._words),
-            (),
-            final,
-            self._offset / (SAMPLE_BYTES * SAMPLE_RATE),
-        )
-
-    def _append(self, result: Any) -> None:
-        # The SDK publishes completed words with absolute times in this utterance.
-        self._words.extend(Word(w.text, w.start, w.end) for w in result["e2e"].words)
-
-
-def _load_gigaam() -> Callable[[int], GigaAMUtterance]:
-    try:
-        sdk = import_module("gigaam")
-        torch = import_module("torch")
-    except ModuleNotFoundError as error:
-        raise TranscriptionError("Run uv run --extra gigaam open-skydive") from error
-    model = sdk.load_model("v4_rnnt", device="cpu", fp16_encoder=False)
-
-    def start(utterance_id: int) -> GigaAMUtterance:
-        try:
-            stream = sdk.GigaAMStreaming(
-                model, future_context_ms=GIGAAM_CONTEXT_MS, word_timestamps=True
-            )
-        except Exception as error:
-            raise TranscriptionError(f"Cannot start GigaAM stream: {error}") from error
-        return GigaAMUtterance(utterance_id, stream, torch.from_numpy)
-
-    return start
-
-
-class ParakeetDecoder:
-    def __init__(self, model_id: str) -> None:
-        self._model = import_module("parakeet_mlx").from_pretrained(model_id)
-        self._array = import_module("mlx.core").array
-        self._get_logmel = import_module("parakeet_mlx.audio").get_logmel
-
-    def __call__(self, samples: np.ndarray) -> list[Word]:
-        try:
-            mel = self._get_logmel(self._array(samples), self._model.preprocessor_config)
-            result = self._model.generate(mel)[0]
-        except Exception as error:
-            raise TranscriptionError(f"Parakeet inference failed: {error}") from error
-        return words_of([token for sentence in result.sentences for token in sentence.tokens])
-
-
-def words_of(tokens: list["AlignedToken"]) -> list[Word]:
-    words: list[Word] = []
-    for token in tokens:
-        if words and not token.text.startswith(WORD_START):
-            last = words[-1]
-            words[-1] = Word(last.text + token.text, last.start_s, token.end)
-        else:
-            words.append(Word(token.text.strip(), token.start, token.end))
-    return [word for word in words if word.text.strip()]
-
-
 class Utterance:
     def __init__(self, utterance_id: int, decode: Callable[[np.ndarray], list[Word]]) -> None:
         self._utterance_id = utterance_id
@@ -169,7 +76,7 @@ class Utterance:
         self._revision = 0
 
     def advance(self, pcm: bytes, *, final: bool) -> SpeechUpdate:
-        samples = _decode_samples(pcm)
+        samples = decode_samples(pcm)
         return self.finish(samples) if final else self.listen(samples)
 
     def listen(self, samples: np.ndarray) -> SpeechUpdate:
@@ -236,25 +143,20 @@ class Utterance:
         )
 
 
-type StartUtterance = Callable[[int], Utterance | GigaAMUtterance]
+class SpeechStream(Protocol):
+    def advance(self, pcm: bytes, *, final: bool) -> SpeechUpdate: ...
 
 
-def _load_backend(model_id: str) -> StartUtterance:
-    if model_id == GIGAAM_MODEL:
-        return _load_gigaam()
-    if model_id.startswith("gigaam:"):
-        raise TranscriptionError(f"Unsupported GigaAM model. Use {GIGAAM_MODEL}")
-    decode = ParakeetDecoder(model_id)
-    return lambda utterance_id: Utterance(utterance_id, decode)
+type StartUtterance = Callable[[int], SpeechStream]
 
 
 class Transcriber(QObject):
     updated = Signal(object)
     failed = Signal(object)
 
-    def __init__(self, model_id: str) -> None:
+    def __init__(self, load: Callable[[], StartUtterance]) -> None:
         super().__init__()
-        self._model_id = model_id
+        self._load = load
         self._loaded: Future[None] = Future()
         self._condition = threading.Condition()
         self._finals: deque[tuple[int, bytes]] = deque()
@@ -262,7 +164,7 @@ class Transcriber(QObject):
         self._finished: set[int] = set()
         self._generation = 0
         self._closed = False
-        self._utterances: dict[int, Utterance | GigaAMUtterance] = {}
+        self._utterances: dict[int, SpeechStream] = {}
         self._utterances_generation = 0
         self._worker = threading.Thread(target=self._work, name="transcriber", daemon=True)
         self._worker.start()
@@ -299,7 +201,7 @@ class Transcriber(QObject):
 
     def _work(self) -> None:
         try:
-            start = _load_backend(self._model_id)
+            start = self._load()
         except Exception as error:  # noqa: BLE001
             self._loaded.set_exception(error)
             return
@@ -386,6 +288,6 @@ def _require_whole_samples(pcm: bytes) -> None:
         raise TranscriptionError(f"The utterance holds an odd number of bytes: {len(pcm)}")
 
 
-def _decode_samples(pcm: bytes | memoryview) -> np.ndarray:
+def decode_samples(pcm: bytes | memoryview) -> np.ndarray:
     int16 = np.frombuffer(pcm, dtype="<i2")
     return int16.astype(np.float32) / INT16_FULL_SCALE

@@ -20,6 +20,7 @@ OPTIONAL_ENV_NAMES = (
     "DEXTER_POINTER_RETRIES",
     "DEXTER_IDLE_REPLAYS",
     "DEXTER_API_KEY",
+    "SPEECH_BACKEND",
     "SPEECH_MODEL",
     "LISTEN_SHORTCUT",
     "SNAPSHOT_INTERVAL_MS",
@@ -78,6 +79,7 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.dexter_idle_replays == 3
     assert settings.dexter_api_key is not None
     assert settings.dexter_api_key.get_secret_value() == "dexter-key"
+    assert settings.speech_backend == "parakeet"
     assert settings.speech_model == "mlx-community/parakeet-tdt-0.6b-v2"
     assert settings.listen_shortcut == "alt_r"
 
@@ -326,6 +328,19 @@ def test_a_blank_speech_model_is_rejected(valid_env: pytest.MonkeyPatch):
     valid_env.setenv("SPEECH_MODEL", "  ")
 
     with pytest.raises(SettingsError, match="speech_model"):
+        Settings.load()
+
+
+def test_the_speech_backend_is_read(valid_env: pytest.MonkeyPatch):
+    valid_env.setenv("SPEECH_BACKEND", "gigaam")
+
+    assert Settings.load().speech_backend == "gigaam"
+
+
+def test_an_unknown_speech_backend_is_rejected(valid_env: pytest.MonkeyPatch):
+    valid_env.setenv("SPEECH_BACKEND", "vosk")
+
+    with pytest.raises(SettingsError, match="speech_backend"):
         Settings.load()
 
 
