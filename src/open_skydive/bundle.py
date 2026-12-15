@@ -111,7 +111,12 @@ def build_bundle(target_dir: Path) -> Path:
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir()
     write_info_plist(contents / "Info.plist")
-    write_launcher(contents / "MacOS" / APP_NAME, executable.parents[2], executable.parent / "python3", executable)
+    write_launcher(
+        contents / "MacOS" / APP_NAME,
+        executable.parents[2],
+        executable.parent / "python3",
+        executable,
+    )
     write_icon(contents / "Resources" / f"{APP_NAME}.icns")
     sign_bundle(bundle)
     return bundle

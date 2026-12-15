@@ -6,7 +6,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
@@ -126,8 +126,7 @@ class _Call:
     conflicts: list[Conflict] | None
     taken: dict[str, DesktopAction] = field(default_factory=dict)
     failure: str | None = None
-    result: ModelReply | None = None
-    future: asyncio.Task[None] | None = None
+    future: asyncio.Task[ModelReply] | None = None
 
     resolution: Resolution = Resolution.REFUSED
     first_action: bool = False
@@ -462,7 +461,7 @@ class Task:
         )
         call.future = asyncio.create_task(self._request(call))
 
-    async def _request(self, call: _Call) -> None:
+    async def _request(self, call: _Call) -> ModelReply:
         async def receive(text: str) -> None:
             prefix = streamed_submit(text)
             if prefix is None or len(prefix.actions) <= len(call.taken):
@@ -476,7 +475,7 @@ class Task:
         purpose = Purpose.RECONCILE if call.conflicts else Purpose.TURN
         handler = None if call.checking or call.observation.held else receive
         try:
-            call.result = await self._model.complete(call.messages, purpose, handler)
+            return await self._model.complete(call.messages, purpose, handler)
         finally:
             self._output.put_nowait(_Output(call))
             self._inbox_signal.set()
@@ -495,9 +494,7 @@ class Task:
         del self._calls[call.id]
         assert call.future is not None
         try:
-            await call.future
-            assert call.result is not None
-            await self._decide(call, call.result, observation)
+            await self._decide(call, await call.future, observation)
         except ModelError as error:
             self._record.event(EventKind.REPLY_REFUSED, **call.fields, note=str(error))
             if (
@@ -526,6 +523,31 @@ class Task:
         self._record.event(EventKind.OBSERVATION, **fields)
 
     async def _decide(self, call: _Call, result: ModelReply, current: Observation) -> None:
+        reply = self._parse(call, result)
+        self._first_action(call, reply)
+        if call.failure:
+            raise ActionRefused(call.failure)
+        resolution = self._resolution(call, reply, current)
+        if resolution != Resolution.ACCEPT:
+            call.resolution = resolution
+            return
+        await self._call(self._desktop.look, reply.look, call.observation)
+        if isinstance(reply, Submit | Edit):
+            accepted = await self._execute(call, reply, current)
+            if accepted != reply:
+                result = replace(result, text=accepted.model_dump_json(by_alias=True))
+                reply = accepted
+        else:
+            await self._control(call, reply, current)
+        if not call.taken:
+            self._commit_plan(call, reply)
+        call.resolution = Resolution.ACCEPT
+        count = max(0, call.feedback - self._consumed)
+        del self._carried[:count]
+        self._consumed += count
+        self._add_reply(result, call.state)
+
+    def _parse(self, call: _Call, result: ModelReply) -> Reply:
         try:
             reply = parse_reply(result.text)
         except ReplyError as exc:
@@ -539,25 +561,7 @@ class Task:
             **call.fields,
             reply=reply.model_dump(mode="json", by_alias=True),
         )
-        self._first_action(call, reply)
-        if call.failure:
-            raise ActionRefused(call.failure)
-        resolution = self._resolution(call, reply, current)
-        if resolution != Resolution.ACCEPT:
-            call.resolution = resolution
-            return
-        await self._call(self._desktop.look, reply.look, call.observation)
-        if isinstance(reply, Submit | Edit):
-            await self._execute(call, reply, current)
-        else:
-            await self._control(call, reply, current)
-        if not call.taken:
-            self._commit_plan(call, reply)
-        call.resolution = Resolution.ACCEPT
-        count = max(0, call.feedback - self._consumed)
-        del self._carried[:count]
-        self._consumed += count
-        self._add_reply(result, call.state)
+        return reply
 
     def _commit_plan(self, call: _Call, reply: Reply) -> None:
         self._plan.accept(reply, call.base, call.seq)
@@ -746,7 +750,9 @@ class Task:
             EventKind.ACTIONS_STREAMED, **call.fields, ids=[action.id for action in fresh]
         )
 
-    async def _execute(self, call: _Call, reply: Submit | Edit, current: Observation) -> None:
+    async def _execute(
+        self, call: _Call, reply: Submit | Edit, current: Observation
+    ) -> Submit | Edit:
         if call.taken and isinstance(reply, Submit):
             await self._forward(call, reply)
         else:
@@ -757,7 +763,7 @@ class Task:
                 raise ActionRefused(problem)
             if isinstance(reply, Edit) and not current.running and current.held is None:
                 raise ActionRefused("The batch ended. Verify the current screen.")
-            await self._call(self._apply_unless_stopped, reply, call.observation)
+            reply = await self._call(self._apply_unless_stopped, reply, call.observation)
             self._record.event(
                 EventKind.ACTIONS_APPLIED,
                 **call.fields,
@@ -765,20 +771,23 @@ class Task:
                 ids=action_ids(proposed_actions(reply)),
             )
             self._refresh = True
-        self._emit(TaskEvent("acting", f"Sent {len(action_ids(proposed_actions(reply)))} steps."))
+        self._emit(TaskEvent("acting", f"Sent {len(proposed_actions(reply))} steps."))
+        return reply
 
     @staticmethod
     def _read_screen(observation: Observation) -> _Screen:
         return _Screen(observation.state, observation.jpeg)
 
-    def _apply_unless_stopped(self, reply: Submit | Edit, observation: Observation) -> None:
+    def _apply_unless_stopped(
+        self, reply: Submit | Edit, observation: Observation
+    ) -> Submit | Edit:
         with self._desktop_lock:
             if self._stopped.is_set():
                 raise _Stopped
             if isinstance(reply, Edit):
-                self._desktop.apply_check(reply, observation)
-            else:
-                self._desktop.apply(reply, observation)
+                return self._desktop.apply_check(reply, observation)
+            self._desktop.apply(reply, observation)
+            return reply
 
     def _open_desktop(self) -> None:
         with self._lock:

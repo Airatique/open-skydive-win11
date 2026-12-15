@@ -396,4 +396,3 @@ The implementation passes when it demonstrates all of the following.
 - Stop remains immediate.
 
 Measure first-action latency, correction latency, total calls and reconciliation calls. Starting a model request alone does not count as starting work.
-

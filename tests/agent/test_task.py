@@ -176,6 +176,7 @@ class FakeDesktop:
 
     def apply_check(self, reply, observation):
         self.apply(reply, observation)
+        return reply
 
     def apply(self, reply, observation):
         if self.apply_error is not None:

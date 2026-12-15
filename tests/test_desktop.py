@@ -283,12 +283,13 @@ def test_an_edit_refuses_the_playing_step_and_places_the_rest_once(rig):
     observation = submit(rig, typing("a", "AB"), typing("b", "CD"))
     assert rig.screen.type_started.wait(5)
 
-    rig.desktop.apply(
+    accepted = rig.desktop.apply_check(
         edit([typing("a", "XX"), typing("b", "EF"), typing("c", "GH")], []), observation
     )
     gate.set()
     news = rig.settle()
 
+    assert [action.id for action in accepted.set_] == ["b", "c"]
     assert news.refusals == ["set a: it is playing now. Give it a new id to play it again"]
     assert rig.typed() == list("AB") + list("EF") + list("GH")
 

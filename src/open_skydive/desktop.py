@@ -670,15 +670,14 @@ class Desktop:
                 return f"{what}: failed: {result.error}{held}"
         raise ValueError(f"unknown step status {result.status!r}")
 
-    def apply_check(self, reply: Edit, observation: Observation) -> None:
+    def apply_check(self, reply: Edit, observation: Observation) -> Edit:
         with refusing_bad_actions():
             actions = self.convert(self.require_open(), reply.set_, observation)
             change = Change(tuple(actions), tuple(reply.remove))
             with self.guard:
-                if self.batch is None or not self.edit_batch(self.batch, change, reply.set_):
-                    raise ActionRefused(
-                        "The batch ended during the check. Verify the current screen."
-                    )
+                if self.batch is None:
+                    raise ActionRefused("The batch ended. Verify the current screen.")
+                return self.edit_batch(self.batch, change, reply)
 
     def apply(self, reply: Submit | Edit, observation: Observation) -> None:
         logger.info("desktop apply %s", reply.kind)
@@ -706,14 +705,22 @@ class Desktop:
             self.batch = batch
             self.batches.append(batch)
 
-    def edit_batch(self, batch: Batch, change: Change, replies: list[DesktopAction]) -> bool:
+    def edit_batch(self, batch: Batch, change: Change, reply: Edit) -> Edit:
         try:
             result = batch.edit(change)
-        except BatchEnded:
-            return False
-        refused = {item.id for item in result.refused if item.kind == "set"}
-        self.describe([item for item in replies if item.id not in refused])
-        return True
+        except BatchEnded as error:
+            raise ActionRefused(
+                "The batch ended during the check. Verify the current screen."
+            ) from error
+        refused = {item.id for item in result.refused}
+        accepted = [item for item in reply.set_ if item.id not in refused]
+        removed = [key for key in reply.remove if key not in refused]
+        if not accepted and not removed:
+            raise ActionRefused(
+                "The steps have already started or ended. Check the current screen."
+            )
+        self.describe(accepted)
+        return reply.model_copy(update={"set_": accepted, "remove": removed})
 
     def text_of(self, step_id: str) -> str:
         with self.guard:
