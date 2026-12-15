@@ -6,16 +6,17 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from dexter_client import StaleFrame, UserTookControl
 
+from open_skydive.agent.calls import SUPERSEDED_NOTE, Call, CallOutput, check_to_supersede
 from open_skydive.agent.conversation import Instruction
 from open_skydive.agent.event import PhaseFilter, PointerNotices, TaskEvent
 from open_skydive.agent.model import ModelError, Purpose, Verdict
-from open_skydive.agent.plan import Conflict, Plan, Resolution, Snapshot
+from open_skydive.agent.plan import Conflict, Plan, Resolution
 from open_skydive.agent.reply import (
     Ask,
     Continue,
@@ -88,41 +89,6 @@ def observation_fields(observation: Observation) -> dict:
     }
 
 
-@dataclass
-class _Call:
-    id: int
-    seq: int
-    base: Snapshot
-    observation: Observation
-    state: str
-    messages: list[dict]
-    feedback: int
-    owed: bool
-    conflicts: list[Conflict] | None
-    taken: dict[str, DesktopAction] = field(default_factory=dict)
-    failure: str | None = None
-    declined: bool = False
-    future: asyncio.Task[ModelReply] | None = None
-
-    resolution: Resolution = Resolution.REFUSED
-    first_action: bool = False
-
-    @property
-    def fields(self) -> dict:
-        return {"call_id": self.id, "instruction_seq": self.seq}
-
-    @property
-    def checking(self) -> bool:
-        return self.observation.running
-
-
-@dataclass
-class _Output:
-    call: _Call
-    prefix: Submit | None = None
-    handled: asyncio.Event = field(default_factory=asyncio.Event)
-
-
 @dataclass(frozen=True)
 class _Confirm:
     question_id: str
@@ -164,8 +130,8 @@ class Task:
         self._stopped = threading.Event()
         self._inbox: list[_Message] = []
         self._counter = 0
-        self._output: asyncio.Queue[_Output] = asyncio.Queue()
-        self._calls: dict[int, _Call] = {}
+        self._output: asyncio.Queue[CallOutput] = asyncio.Queue()
+        self._calls: dict[int, Call] = {}
         self._accepted: list[_Message] = []
         self._instructions: list[Instruction] = []
         self._plan = Plan()
@@ -342,7 +308,7 @@ class Task:
         self._inbox_signal.clear()
         if self._input_pending() or not self._output.empty() or self._refresh:
             return
-        free = len(self._calls) < self._max_calls
+        free = not self._slots_full()
         if free and (self._owes_turn or self._unheard or self._can_reconcile()):
             return
         if any(f.done() for f in self._readings):
@@ -384,7 +350,8 @@ class Task:
             )
 
     def _can_reconcile(self) -> bool:
-        return bool(self._conflicts) and not any(call.conflicts for call in self._calls.values())
+        open_calls = (call for call in self._calls.values() if not call.superseded)
+        return bool(self._conflicts) and not any(call.conflicts for call in open_calls)
 
     async def _schedule(self, observation: Observation) -> None:
         self._route_messages()
@@ -394,7 +361,8 @@ class Task:
             self._instructions.append(message.instruction)
             self._add_message(message)
             self._unheard = True
-        if not self._instructions or len(self._calls) >= self._max_calls:
+        self._make_room_for_speech()
+        if not self._instructions or self._slots_full():
             return
         conflicts = []
         if self._can_reconcile():
@@ -404,13 +372,30 @@ class Task:
         elif self._question is None and self._needs_check(observation):
             await self._launch(observation)
 
+    def _make_room_for_speech(self) -> None:
+        if self._unheard and self._slots_full():
+            self._supersede(check_to_supersede(self._calls.values()))
+
+    def _slots_full(self) -> bool:
+        return sum(not call.superseded for call in self._calls.values()) >= self._max_calls
+
+    def _supersede(self, call: Call | None) -> None:
+        if call is None:
+            return
+        assert call.future is not None
+        call.superseded, call.declined, call.failure = True, True, SUPERSEDED_NOTE
+        call.future.cancel()
+        self._conflicts[:0] = call.conflicts or []
+        self._record.event(EventKind.PROPOSAL, **call.fields, decision="superseded")
+
     def _needs_check(self, observation: Observation) -> bool:
-        if self._owes_turn or self._ended_batch:
+        streaming = any(call.taken for call in self._calls.values())
+        if self._owes_turn or (self._ended_batch and not streaming):
             return True
-        if self._reported >= self._consumed + len(self._carried):
+        if streaming or self._reported >= self._consumed + len(self._carried):
             return False
         if observation.running:
-            return not any(call.checking or call.taken for call in self._calls.values())
+            return not any(call.checking for call in self._calls.values())
         return True
 
     async def _launch(
@@ -419,7 +404,7 @@ class Task:
         screen = await self._call(self._read_screen, observation)
         self._counter += 1
         seq = len(self._instructions)
-        self._unheard = False
+        for_speech, self._unheard = self._unheard, False
         carried = [line for line in self._carried if line not in report_lines(observation)]
         state = "\n".join(
             [screen.state, *carried, f"Through instruction {seq}", self._plan.describe()]
@@ -432,7 +417,7 @@ class Task:
                 + "\n".join(c.describe() for c in conflicts)
             )
         messages = self._conversation.messages(state, screen.jpeg)
-        call = _Call(
+        call = Call(
             self._counter,
             seq,
             self._plan.snapshot(),
@@ -442,6 +427,7 @@ class Task:
             self._consumed + len(self._carried),
             self._owes_turn,
             conflicts,
+            for_speech,
         )
         self._owes_turn = False
         self._reported = call.feedback
@@ -455,14 +441,14 @@ class Task:
         )
         call.future = asyncio.create_task(self._request(call))
 
-    async def _request(self, call: _Call) -> ModelReply:
+    async def _request(self, call: Call) -> ModelReply:
         async def receive(text: str) -> None:
             if call.declined or call.failure:
                 return
             prefix = streamed_submit(text)
             if prefix is None or len(prefix.actions) <= len(call.taken):
                 return
-            event = _Output(call, prefix)
+            event = CallOutput(call, prefix)
             self._output.put_nowait(event)
             self._inbox_signal.set()
             await event.handled.wait()
@@ -473,10 +459,10 @@ class Task:
         try:
             return await self._model.complete(call.messages, purpose, handler)
         finally:
-            self._output.put_nowait(_Output(call))
+            self._output.put_nowait(CallOutput(call))
             self._inbox_signal.set()
 
-    async def _process(self, event: _Output, observation: Observation) -> None:
+    async def _process(self, event: CallOutput, observation: Observation) -> None:
         call = event.call
         if event.prefix:
             try:
@@ -486,8 +472,10 @@ class Task:
             return
         await self._complete(call, observation)
 
-    async def _complete(self, call: _Call, observation: Observation) -> None:
+    async def _complete(self, call: Call, observation: Observation) -> None:
         del self._calls[call.id]
+        if call.superseded:
+            return
         assert call.future is not None
         try:
             await self._decide(call, await call.future, observation)
@@ -518,7 +506,7 @@ class Task:
         self._observed = fields
         self._record.event(EventKind.OBSERVATION, **fields)
 
-    async def _decide(self, call: _Call, result: ModelReply, current: Observation) -> None:
+    async def _decide(self, call: Call, result: ModelReply, current: Observation) -> None:
         reply = self._parse(call, result)
         self._first_action(call, reply)
         if call.failure:
@@ -543,7 +531,7 @@ class Task:
         self._consumed += count
         self._add_reply(result, call.state)
 
-    def _parse(self, call: _Call, result: ModelReply) -> Reply:
+    def _parse(self, call: Call, result: ModelReply) -> Reply:
         try:
             reply = parse_reply(result.text)
         except ReplyError as exc:
@@ -559,7 +547,7 @@ class Task:
         )
         return reply
 
-    def _commit_plan(self, call: _Call, reply: Reply) -> None:
+    def _commit_plan(self, call: Call, reply: Reply) -> None:
         self._plan.accept(reply, call.base, call.seq)
         for action in proposed_actions(reply):
             self._origins[action.id] = call.fields
@@ -572,14 +560,14 @@ class Task:
         if isinstance(reply, Finish):
             self._record.event(EventKind.SCREEN_VERIFIED, **call.fields)
 
-    def _first_action(self, call: _Call, reply: Reply) -> None:
+    def _first_action(self, call: Call, reply: Reply) -> None:
         if proposed_actions(reply) and not call.first_action:
             call.first_action = True
             self._record.event(
                 EventKind.FIRST_ACTION, **call.fields, action_id=proposed_actions(reply)[0].id
             )
 
-    def _resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
+    def _resolution(self, call: Call, reply: Reply, current: Observation) -> Resolution:
         if call.base.batch < self._plan.closed_batch:
             return Resolution.COVERED
         if not isinstance(reply, Submit | Edit):
@@ -591,7 +579,7 @@ class Task:
             self._conflicts.append(Conflict(call.id, call.seq, call.base, reply))
         return resolution
 
-    def _control_resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
+    def _control_resolution(self, call: Call, reply: Reply, current: Observation) -> Resolution:
         if call.seq != len(self._instructions) or call.base.revision != self._plan.revision:
             return Resolution.COVERED
         if self._input_pending() or (call.checking and not current.running):
@@ -603,7 +591,7 @@ class Task:
                 raise ActionRefused("Wait for the batch to end before verifying.")
         return Resolution.ACCEPT
 
-    async def _control(self, call: _Call, reply: Reply, current: Observation) -> None:
+    async def _control(self, call: Call, reply: Reply, current: Observation) -> None:
         match reply:
             case Finish():
                 await self._finish(reply)
@@ -628,7 +616,7 @@ class Task:
             self._plan.close_batch()
         self._owes_turn = True
 
-    def _refuse_reply(self, call: _Call, note: str) -> None:
+    def _refuse_reply(self, call: Call, note: str) -> None:
         self._record.event(EventKind.REPLY_REFUSED, **call.fields, note=note)
         self._carried.append(note)
         self._owes_turn = True
@@ -677,7 +665,7 @@ class Task:
             else:
                 self._desktop.append_actions(actions, observation)
 
-    def _leave_batch_alone(self, observation: Observation, call: _Call) -> None:
+    def _leave_batch_alone(self, observation: Observation, call: Call) -> None:
         if observation.running:
             return
         if call.owed:
@@ -705,14 +693,14 @@ class Task:
         self._question = uuid.uuid4().hex
         self._emit(TaskEvent("question", reply.text, self._question, tuple(reply.choices)))
 
-    def _may_stream(self, call: _Call, current: Observation) -> bool:
+    def _may_stream(self, call: Call, current: Observation) -> bool:
         if call.failure or call.base.revision != self._plan.revision:
             return False
         if call.taken:
             return True
         return not (current.running or current.held or any(c.taken for c in self._calls.values()))
 
-    async def _stream_actions(self, call: _Call, reply: Submit, current: Observation) -> None:
+    async def _stream_actions(self, call: Call, reply: Submit, current: Observation) -> None:
         if not self._may_stream(call, current):
             call.declined = True
             return
@@ -725,7 +713,7 @@ class Task:
         except (ActionRefused, ReplyError) as exc:
             call.failure = str(exc)
 
-    async def _forward(self, call: _Call, reply: Submit) -> None:
+    async def _forward(self, call: Call, reply: Submit) -> None:
         taken = len(call.taken)
         if taken and reply.plan != list(call.base.items.values()):
             raise ActionRefused("The plan changed after streaming began.")
@@ -750,7 +738,7 @@ class Task:
         )
 
     async def _execute(
-        self, call: _Call, reply: Submit | Edit, current: Observation
+        self, call: Call, reply: Submit | Edit, current: Observation
     ) -> Submit | Edit:
         if call.taken and isinstance(reply, Submit):
             await self._forward(call, reply)
@@ -761,8 +749,11 @@ class Task:
             if problem:
                 raise ActionRefused(problem)
             if isinstance(reply, Edit) and not current.running and current.held is None:
-                raise ActionRefused("The batch ended. Verify the current screen.")
-            reply = await self._call(self._apply_unless_stopped, reply, call.observation)
+                if not self._may_follow_ended_batch():
+                    raise ActionRefused("The batch ended. Verify the current screen.")
+                await self._call(self._send_streamed, reply.set_, call.observation, False)
+            else:
+                reply = await self._call(self._apply_unless_stopped, reply, call.observation)
             self._record.event(
                 EventKind.ACTIONS_APPLIED,
                 **call.fields,
@@ -772,6 +763,12 @@ class Task:
             self._refresh = True
         self._emit(TaskEvent("acting", f"Sent {len(proposed_actions(reply))} steps."))
         return reply
+
+    def _may_follow_ended_batch(self) -> bool:
+        seen = any(
+            not c.observation.running and not c.observation.held for c in self._calls.values()
+        )
+        return bool(self._plan.sent) and not seen
 
     @staticmethod
     def _read_screen(observation: Observation) -> _Screen:

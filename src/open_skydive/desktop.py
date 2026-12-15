@@ -28,6 +28,7 @@ from dexter_client import (
     Click,
     DexterSession,
     Drag,
+    EditResult,
     Ended,
     Event,
     Frame,
@@ -73,6 +74,7 @@ GATE_POLL_S = 0.05
 WAIT_POLL_S = 0.1
 SCREEN_NOISE = 24
 SCREEN_CHANGE_SHARE = 0.01
+BATCH_ENDED_DURING_CHECK = "The batch ended during the check. Verify the current screen."
 TYPING_HOLD = "the user typing"
 QUESTION_HOLD = "an answer to the question"
 APPROVED = "approved"
@@ -845,7 +847,22 @@ class Desktop:
                 self.describe(replies)
 
     def append_actions(self, replies: list[DesktopAction], observation: Observation) -> None:
-        self.apply_check(Edit(kind="edit", set=replies), observation)
+        session = self.require_open()
+        with refusing_bad_actions():
+            actions = self.convert(session, replies, observation)
+            with self.guard:
+                batch = self.batch
+                if batch is None:
+                    raise ActionRefused("The batch ended. Verify the current screen.")
+                try:
+                    result = batch.edit(Change(tuple(actions), ()))
+                except BatchEnded as error:
+                    if batch.progress().status is not BatchStatus.COMPLETE:
+                        raise ActionRefused(BATCH_ENDED_DURING_CHECK) from error
+                    self.start_batch(session.submit(actions))
+                    self.describe(replies)
+                    return
+                self.accept_edit(result, Edit(kind="edit", set=replies))
 
     def start_batch(self, batch: Batch) -> None:
         with self.guard:
@@ -856,9 +873,10 @@ class Desktop:
         try:
             result = batch.edit(change)
         except BatchEnded as error:
-            raise ActionRefused(
-                "The batch ended during the check. Verify the current screen."
-            ) from error
+            raise ActionRefused(BATCH_ENDED_DURING_CHECK) from error
+        return self.accept_edit(result, reply)
+
+    def accept_edit(self, result: EditResult, reply: Edit) -> Edit:
         refused = {item.id for item in result.refused}
         accepted = [item for item in reply.set_ if item.id not in refused]
         removed = [key for key in reply.remove if key not in refused]
