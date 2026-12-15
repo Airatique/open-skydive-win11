@@ -561,3 +561,17 @@ def test_fragments_do_not_escape_at_boundaries(endpoint, text):
     endpoint.begin(2, permission_open=False)
     result = endpoint.update(speech("Alice", utterance_id=2, final=True))
     assert texts(result) == ["Alice" if text == "Um." else f"{text} Alice"]
+
+
+def test_recorded_pauses_hold_the_subject_and_predicate_until_the_value(endpoint):
+    assert endpoint.update(speech("Second one.")) == []
+    assert pause(endpoint, 700) == []
+    assert endpoint.update(speech("Second one. should say")) == []
+    assert pause(endpoint, 700) == []
+    first = endpoint.update(speech("Second one. should say Bob. Actually, make the left one"))
+    assert texts(first) == ["Second one. should say Bob."]
+    assert pause(endpoint, 700) == []
+    final = endpoint.update(
+        speech("Second one should say Bob. Actually, make the left one yellow.", final=True)
+    )
+    assert texts(final) == ["Actually, make the left one yellow."]

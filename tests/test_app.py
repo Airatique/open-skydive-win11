@@ -2020,3 +2020,12 @@ def test_speech_and_typing_are_recorded_in_one_folder_until_the_idle_time(rig):
     assert messages == ["open notes", "use the blue one"]
     later = (second / "events.jsonl").read_text()
     assert '"later"' in later
+
+
+def test_typed_clarification_completes_the_unfinished_speech(rig):
+    speak(rig, "Open the")
+    assert rig.tasks[0].stopped.is_set()
+    assert "Open the" in rig.panel.question[0]
+    rig.app.submit("browser")
+    assert rig.tasks[1].sent == [("Open the browser", None)]
+    assert not rig.panel.question[0]

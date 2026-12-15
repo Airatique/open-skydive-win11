@@ -109,6 +109,7 @@ NOT_WORD_CHARACTERS = re.compile(r"[^\w'-]")
 class SubmittedInstruction:
     instruction_id: str
     text: str
+    prefix: str
     first: int
     end: int
 
@@ -166,11 +167,13 @@ class Utterance:
         revisions = []
         for item in settled:
             words = list(self._stable[item.first : item.end])
-            if words and normalize_text(join_words(words)) != normalize_text(item.text):
+            if not is_filler(words) and normalize_text(join_words(words)) != normalize_text(
+                item.text
+            ):
                 revisions.append(
                     Instruction(
                         instruction_id=new_instruction_id(),
-                        text=join_words(words),
+                        text=f"{item.prefix} {join_words(words)}".strip(),
                         audio=self._range_of(words),
                         corrects=item.instruction_id,
                     )
@@ -187,8 +190,6 @@ class Utterance:
             words = pending[:count]
             if is_filler(words):
                 self._submitted_words += count
-            elif incomplete(words):
-                return instructions
             else:
                 instructions.append(self._submit(words))
 
@@ -218,7 +219,7 @@ class Utterance:
 
     def _answer_permission(self) -> list[Instruction]:
         words = [word for word in (*self._stable, *self._uncertain) if normalize(word.text)]
-        if not words:
+        if is_filler(words):
             return []
         return [Instruction(new_instruction_id(), join_words(words), self._range_of(words))]
 
@@ -241,15 +242,15 @@ class Utterance:
         return len(self._uncertain) - max(0, self._submitted_words - len(self._stable))
 
     def _submit(self, words: list[Word]) -> Instruction:
-        text = f"{self.prefix} {join_words(words)}".strip()
-        self.prefix = ""
+        prefix, self.prefix = self.prefix, ""
+        text = f"{prefix} {join_words(words)}".strip()
         instruction_id = new_instruction_id()
         first = self._submitted_words
         self._submitted_words += len(words)
         if self._submitted_words > len(self._stable):
             self._unsettled.append(
                 SubmittedInstruction(
-                    instruction_id, join_words(words), first, self._submitted_words
+                    instruction_id, join_words(words), prefix, first, self._submitted_words
                 )
             )
         return Instruction(instruction_id, text, self._range_of(words))
@@ -289,6 +290,10 @@ class Endpoint:
     def pending(self, utterance_id: int) -> str:
         return self._require(utterance_id).pending_stable_text
 
+    def complete_fragment(self, text: str) -> str:
+        prefix, self.fragment = self.fragment, ""
+        return f"{prefix} {text}".strip()
+
     def discard(self) -> None:
         self.fragment = ""
         self._utterances.clear()
@@ -310,7 +315,11 @@ def incomplete(words: list[Word]) -> bool:
     if is_filler(words) or count_leading_markers(words) == len(words):
         return True
     spoken = normalize_text(join_words(words))
-    if spoken in {"i", "it", "they", "the first one", "the second one", "first one", "second one"}:
+    if re.fullmatch(
+        r"(?:and )?(?:the )?(?:first|second|last|next|other|left|right) one|i|it|they", spoken
+    ):
+        return True
+    if re.search(r"\bmake (?:the )?\w+ one$", spoken):
         return True
     return normalize(words[-1].text) in UNFINISHED_WORDS or spoken.endswith(
         ("make it", "make them")
@@ -321,9 +330,11 @@ def find_boundary(words: list[Word]) -> int | None:
     lead = count_leading_markers(words)
     for index, word in enumerate(words):
         if index > lead and (match_marker(words, index) or starts_command(words, index)):
-            return index
+            if not incomplete(words[:index]):
+                return index
         if index >= lead and word.text.endswith(SENTENCE_ENDINGS):
-            return index + 1
+            if is_filler(words[: index + 1]) or not incomplete(words[: index + 1]):
+                return index + 1
     return None
 
 

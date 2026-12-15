@@ -254,8 +254,11 @@ class App(QObject):
         if not text.strip():
             raise ValueError("The message is blank.")
         self._touch_session()
-        instruction = Instruction(new_instruction_id(), text, None)
         run = self._run
+        if self._endpoint.fragment and (run is None or run.question_id is None):
+            text = self._endpoint.complete_fragment(text)
+            self._panel.set_question("", [])
+        instruction = Instruction(new_instruction_id(), text, None)
         self._send_instruction(instruction, None if run is None else run.question_id)
 
     @Slot()
@@ -664,6 +667,8 @@ class App(QObject):
         logger.info("listening is now False")
 
     def _drop_unfinished_speech(self) -> None:
+        if self._endpoint.fragment:
+            self._panel.set_question("", [])
         self._forget_speech()
         run = self._run
         if run is None:
@@ -681,12 +686,14 @@ class App(QObject):
     def _show_transcription_failure(self, text: str) -> None:
         logger.error("transcription failed: %s", text)
         self._panel.notify(f"Transcription failed: {text}")
+        self._drop_unfinished_speech()
         self._show_resting_state()
 
     @Slot(str)
     def _show_microphone_error(self, text: str) -> None:
         self._listening = False
         self._show_listening(False)
+        self._drop_unfinished_speech()
         self._panel.notify(text)
         self._show_resting_state()
 
