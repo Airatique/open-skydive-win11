@@ -50,7 +50,7 @@ class Call:
     def gives_way_to_speech(self) -> bool:
         if self.future is None or self.future.done():
             return False
-        return not (self.for_speech or self.conflicts or self.taken or self.owed or self.superseded)
+        return not (self.for_speech or self.taken or self.owed or self.superseded)
 
 
 @dataclass
@@ -61,4 +61,5 @@ class CallOutput:
 
 
 def check_to_supersede(calls: Iterable[Call]) -> Call | None:
-    return max((call for call in calls if call.gives_way_to_speech), key=lambda call: call.id, default=None)
+    candidates = [call for call in calls if call.gives_way_to_speech]
+    return max(candidates, key=lambda call: (not call.conflicts, call.id), default=None)
