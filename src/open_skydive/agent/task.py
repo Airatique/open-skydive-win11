@@ -35,7 +35,7 @@ from open_skydive.session_record import EventKind, call_fields
 
 if TYPE_CHECKING:
     from open_skydive.agent.conversation import Conversation, Turn
-    from open_skydive.agent.model import Model, ModelReply
+    from open_skydive.agent.model import Model, ModelReply, VerdictReading
     from open_skydive.agent.reply import DesktopAction
     from open_skydive.desktop import BatchStep, ConfirmRequest, Desktop, Observation
     from open_skydive.session_record import TaskRecord
@@ -47,7 +47,6 @@ STALE_FRAME_NOTE = (
     "The display changed after you saw the frame. Nothing was sent. "
     "Look at the new frame and reply again."
 )
-FINISH_OVERTAKEN_NOTE = "The user sent a new message before your finish. The task goes on."
 CONFIRM_CHOICES = ("Yes", "No")
 CONFIRM_VERDICTS = (Verdict.APPROVE, Verdict.REJECT)
 REST_SUFFIX = "-rest"
@@ -94,7 +93,6 @@ class _Message:
 class _Screen:
     state: str
     jpeg: bytes
-    key: str
 
 
 def report_lines(observation: Observation) -> list[str]:
@@ -178,7 +176,7 @@ class Task:
         self._observe_wait_s = timings.observe_wait_ms / MS_PER_S
         self._confirm: _Confirm | None = None
         self._verdicts: list[tuple[Verdict, _Confirm]] = []
-        self._verdict_answers: list[tuple[_Message, _Confirm]] = []
+        self._readings: dict[asyncio.Task[VerdictReading], tuple[_Message, _Confirm]] = {}
         self._picked: list[tuple[str, Verdict]] = []
         self._model = model
         self._conversation = conversation
@@ -318,7 +316,10 @@ class Task:
             await self._play()
         finally:
             watcher.cancel()
-            futures = [c.future for c in self._calls.values() if c.future is not None]
+            futures: list[asyncio.Task] = [
+                c.future for c in self._calls.values() if c.future is not None
+            ]
+            futures.extend(self._readings)
             for call in self._calls.values():
                 self._record.event(
                     EventKind.PROPOSAL,
@@ -349,7 +350,7 @@ class Task:
         self._inbox_signal.clear()
         if self._input_pending() or not self._output.empty() or self._owes_turn:
             return
-        if self._refresh or self._can_reconcile():
+        if self._refresh or self._can_reconcile() or any(f.done() for f in self._readings):
             return
         if self._running:
             try:
@@ -499,7 +500,11 @@ class Task:
             await self._decide(call, call.result, observation)
         except ModelError as error:
             self._record.event(EventKind.REPLY_REFUSED, **call.fields, note=str(error))
-            if call.seq == len(self._instructions) and not self._input_pending():
+            if (
+                call.seq == len(self._instructions)
+                and not self._input_pending()
+                and not self._calls
+            ):
                 raise
         except (ActionRefused, ReplyError) as exc:
             self._refuse_reply(call, str(exc))
@@ -594,7 +599,7 @@ class Task:
         self._plan.validate(reply, call.base, call.seq)
         if isinstance(reply, Finish):
             self._plan.verify(reply, call.seq)
-            if current.running or current.held or self._confirm:
+            if current.running or current.held or self._confirm or current.pending:
                 raise ActionRefused("Wait for the batch to end before verifying.")
         return Resolution.ACCEPT
 
@@ -612,8 +617,9 @@ class Task:
                 self._leave_batch_alone(current, call)
 
     async def _finish(self, reply: Finish) -> None:
-        if self._close_intake_unless_unread():
-            await self._end(TaskEvent("finish", reply.text), stop_batch=True)
+        if not self._close_intake_unless_unread():
+            raise ActionRefused("A new instruction arrived before verification.")
+        await self._end(TaskEvent("finish", reply.text), stop_batch=True)
 
     async def _stop_current(self, current: Observation) -> None:
         if current.running or current.held:
@@ -703,7 +709,9 @@ class Task:
     async def _stream_actions(self, call: _Call, reply: Submit, current: Observation) -> None:
         if call.failure or self._question or call.base.revision != self._plan.revision:
             return
-        if not call.taken and (current.running or current.held):
+        if not call.taken and (
+            current.running or current.held or any(c.taken for c in self._calls.values())
+        ):
             return
         try:
             self._plan.validate(reply, call.base, call.seq)
@@ -761,7 +769,7 @@ class Task:
 
     @staticmethod
     def _read_screen(observation: Observation) -> _Screen:
-        return _Screen(observation.state, observation.jpeg, observation.key)
+        return _Screen(observation.state, observation.jpeg)
 
     def _apply_unless_stopped(self, reply: Submit | Edit, observation: Observation) -> None:
         with self._desktop_lock:
@@ -795,21 +803,20 @@ class Task:
                 self._record.event(
                     EventKind.MESSAGE_ROUTED, question_id=question_id, route=Route.VERDICT
                 )
-        accepted = []
         for message in messages:
             confirm = self._confirm
             if confirm is not None and message.question_id == confirm.question_id:
                 self._route_confirm_answer(message, confirm)
                 continue
-            accepted.append(message)
-        self._accept(accepted)
+            self._accepted.append(message)
 
     def _route_confirm_answer(self, message: _Message, confirm: _Confirm) -> None:
-        self._verdict_answers.append((message, confirm))
+        reading = asyncio.create_task(
+            self._model.read_verdict(confirm.request.question, message.instruction.text)
+        )
+        self._readings[reading] = message, confirm
+        reading.add_done_callback(lambda _: self._inbox_signal.set())
         self._record_route(message, Route.SPOKEN_VERDICT)
-
-    def _accept(self, messages: list[_Message]) -> None:
-        self._accepted.extend(messages)
 
     def _record_route(self, message: _Message, route: Route) -> None:
         self._record.event(
@@ -842,7 +849,11 @@ class Task:
         if request is None:
             self._withdraw_confirm()
             return
-        if current is not None and current.request.action is request.action:
+        if (
+            current is not None
+            and current.request.action is request.action
+            and current.request.question == request.question
+        ):
             return
         self._withdraw_confirm()
         self._confirm = _Confirm(uuid.uuid4().hex, request)
@@ -861,28 +872,27 @@ class Task:
         if confirm is not None:
             self._emit(TaskEvent("answer_accepted", "The request ended.", confirm.question_id))
 
-    async def _read_verdict_answers(self) -> None:
-        answers, self._verdict_answers = self._verdict_answers, []
-        for message, confirm in answers:
+    def _read_verdict_answers(self) -> None:
+        for future in [f for f in self._readings if f.done()]:
+            message, confirm = self._readings.pop(future)
+            reading = future.result()
             if self._confirm is not confirm:
-                self._accept([message])
                 continue
             answer = message.instruction.text
-            reading = await self._guard(self._model.read_verdict(confirm.request.question, answer))
             self._record.event(
                 EventKind.VERDICT_READ, answer=answer, verdict=reading.verdict, rest=reading.rest
             )
             if reading.verdict is Verdict.UNCLEAR:
                 self._emit(TaskEvent("progress", "Say yes or no to answer the question."))
-                self._accept([message])
+                self._accepted.append(message)
                 continue
             self._verdicts.append((reading.verdict, confirm))
             if reading.rest:
                 rest_id = f"{message.instruction.instruction_id}{REST_SUFFIX}"
-                self._accept([_Message(Instruction(rest_id, reading.rest, None), None)])
+                self._accepted.append(_Message(Instruction(rest_id, reading.rest, None), None))
 
     async def _answer_confirm(self) -> None:
-        await self._read_verdict_answers()
+        self._read_verdict_answers()
         verdicts, self._verdicts = self._verdicts, []
         for verdict, confirm in verdicts:
             if self._confirm is not confirm:

@@ -1906,3 +1906,107 @@ def test_five_concurrent_replies_reach_one_drawing(task_record, order):
         assert not any(a.tool == "drag" for a in edit.set_)
         queue.update({a.id: a for a in edit.set_})
     assert [a.model_dump() for a in queue.values()] == drawing(5)["actions"]
+
+
+@scenario
+async def test_a_delayed_spoken_verdict_does_not_block_a_new_instruction_or_approve_a_replacement(
+    h,
+):
+    original, question = await open_confirm(h)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed(question, answer):
+        started.set()
+        await release.wait()
+        return VerdictReading(Verdict.APPROVE, "")
+
+    h.model.read_verdict = delayed
+    h.task.send(instruction("Yes"), question.question_id)
+    await h.until(started.is_set, "verdict request")
+    h.task.send(instruction("Change the recipient"), None)
+    await h.model_called(2)
+    replacement = SimpleNamespace(action=original.action, question="Different question?")
+    h.desktop.show(True, confirming=replacement)
+    await h.until(lambda: any(e.text == "Different question?" for e in h.events), "replacement")
+    release.set()
+    await h.until(lambda: not h.task._readings, "verdict handled")
+    assert h.desktop.verdicts == []
+
+
+@scenario
+async def test_a_correction_accepted_mid_stream_withholds_the_remaining_actions(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    await h.model.on_texts[0](open_array("submit_a"))
+    h.task.send(instruction("Use Agenda"), None)
+    await h.model_called(2)
+    changed = [dict(GOAL[0], item="Use Agenda", instruction_ids=["1", "2"])]
+    h.model.waiting[1].set_result(json.dumps({"kind": "edit", "plan": changed, "set": [ACTION_C]}))
+    await h.until(lambda: h.desktop.applied(), "accepted edit")
+    await h.model.on_texts[0](open_array("submit_ab"))
+    h.model.waiting[0].set_result(text_of("submit_ab"))
+    await h.until(
+        lambda: len([e for e in recorded(h) if e["kind"] == "proposal"]) >= 2, "late proposal"
+    )
+    assert h.desktop.streamed() == [("submit_actions", ["a"])]
+    assert [a.id for a in h.desktop.applied()[0].set_] == ["c"]
+    assert h.model.cancelled == 0
+
+
+@scenario
+async def test_a_stream_error_preserves_the_submitted_action(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    await h.model.on_texts[0](open_array("submit_a"))
+    h.model.fail(ModelError("disconnected"))
+    await h.finished()
+    assert h.desktop.streamed() == [("submit_actions", ["a"])]
+    assert [e["ids"] for e in recorded(h) if e["kind"] == "actions_streamed"] == [["a"]]
+    assert [e["decision"] for e in recorded(h) if e["kind"] == "proposal"] == ["refused"]
+    assert h.desktop.releases() == ["stop_batch", "close"]
+
+
+@scenario
+async def test_unfamiliar_identifiers_request_mapping_against_the_current_batch(h):
+    h.task.send(instruction("I need two boxes."), None)
+    h.task.send(instruction("One green and one red."), None)
+    await h.model_called(2)
+    h.model.waiting[0].set_result(json.dumps(drawing(1)))
+    await h.event("acting")
+    other = drawing(2)
+    for item, action in zip(other["plan"], other["actions"], strict=True):
+        item["id"] = "new_" + item["id"]
+        action["plan_item_id"] = item["id"]
+        action["id"] = item["id"]
+    h.model.waiting[1].set_result(json.dumps(other))
+    await h.model_called(3)
+    state = h.conversation.states[2]
+    assert "new_left" in state
+    assert "accepted_plan" in state
+    assert len(h.desktop.applied()) == 1
+    reply = drawing(2)
+    h.model.waiting[2].set_result(
+        json.dumps({"kind": "edit", "plan": reply["plan"], "set": reply["actions"][2:]})
+    )
+    await h.until(lambda: len(h.desktop.applied()) == 2, "mapped actions")
+    first, edit = h.desktop.applied()
+    assert [a.tool for a in first.actions + edit.set_] == ["drag", "drag", "click", "click"]
+    assert all("new_left" not in text for text in h.conversation.replies)
+
+
+@scenario
+async def test_a_late_edit_cannot_start_a_new_batch_or_finish_from_a_playing_screen(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.event("acting")
+    h.desktop.show(True, pending=("b",), results=("a done",))
+    await h.model_called(2)
+    h.desktop.show(False, results=("b done",))
+    await h.model_called(3)
+    h.model.waiting[1].set_result(text_of("edit_c"))
+    await h.until(lambda: any(e["kind"] == "reply_refused" for e in recorded(h)), "refusal")
+    h.model.waiting[2].set_result(text_of("finish"))
+    await h.finished()
+    assert h.desktop.applied() == [reply_of("submit_ab")]
+    assert len([e for e in h.events if e.kind == "finish"]) == 1
