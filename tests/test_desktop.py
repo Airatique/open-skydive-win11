@@ -396,18 +396,45 @@ def test_an_edit_refuses_the_playing_step_and_places_the_rest_once(rig):
     assert rig.typed() == list("AB") + list("EF") + list("GH")
 
 
-def test_an_ended_batch_refuses_edits_and_stream_tails(rig):
+def test_an_ended_batch_refuses_edits(rig):
     submit(rig, typing("a", "AB"))
     done = rig.settle().last
 
     with pytest.raises(ActionRefused, match="ended"):
         rig.desktop.apply(edit([typing("a", "XX"), typing("b", "CD")], []), done)
     with pytest.raises(ActionRefused, match="ended"):
-        rig.desktop.append_actions([typing("c", "EF")], done)
-    with pytest.raises(ActionRefused, match="ended"):
         rig.desktop.apply(edit([], ["a"]), done)
 
     assert rig.typed() == list("AB")
+
+
+def test_a_stream_tail_plays_as_a_new_batch_after_the_streamed_steps_finished(rig):
+    observation = rig.desktop.observe(WAIT_S)
+    rig.desktop.submit_actions([typing("a", "AB")], observation)
+    rig.settle()
+
+    rig.desktop.append_actions([typing("b", "CD")], observation)
+    news = rig.settle()
+
+    assert rig.typed() == list("ABCD")
+    assert [line.split(":")[0] for line in news.results] == ["b type 'CD'"]
+    assert rig.desktop.board() == (
+        BatchStep("a", 'Type "AB"', "done"),
+        BatchStep("b", 'Type "CD"', "done"),
+    )
+
+
+def test_a_stream_tail_is_refused_after_the_batch_was_stopped(rig):
+    rig.thin.block_play = True
+    observation = submit(rig, pointer("a", "Click the title field"))
+    assert rig.thin.play_started.wait(5)
+    rig.desktop.stop_batch()
+    rig.settle()
+
+    with pytest.raises(ActionRefused, match="ended during the check"):
+        rig.desktop.append_actions([typing("b", "CD")], observation)
+
+    assert rig.typed() == []
 
 
 def test_every_action_kind_reaches_the_desktop_in_screen_points(rig):

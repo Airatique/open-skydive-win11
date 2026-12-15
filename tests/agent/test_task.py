@@ -1541,6 +1541,43 @@ async def test_each_streamed_action_plays_before_the_reply_ends(h):
 
 
 @scenario
+async def test_no_check_starts_while_a_streaming_reply_is_still_open(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    on_text = h.model.on_texts[0]
+    await on_text(json.dumps({"kind": "submit", "plan": GOAL, "actions": [ACTION_A]})[:-2])
+    h.desktop.show(False, results=("a done",))
+
+    await on_text(open_array("submit_ab"))
+    assert len(h.model.requests) == 1
+
+    h.model.release(text_of("submit_ab"))
+    await h.event("acting")
+    await h.model_called(2)
+
+    assert h.desktop.streamed() == [("submit_actions", ["a"]), ("append_actions", ["b"])]
+    assert h.desktop.applied() == []
+    assert h.conversation.states[-1].count("a done") == 1
+
+
+@scenario
+async def test_a_step_that_fails_during_an_open_stream_is_checked_once_the_reply_ends(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    on_text = h.model.on_texts[0]
+    await on_text(json.dumps({"kind": "submit", "plan": GOAL, "actions": [ACTION_A]})[:-2])
+    h.desktop.show(False, held="a", results=("a failed",))
+
+    await on_text(open_array("submit_ab"))
+    assert len(h.model.requests) == 1
+
+    h.model.release(text_of("submit_ab"))
+    await h.model_called(2)
+
+    assert h.conversation.states[-1].count("a failed") == 1
+
+
+@scenario
 async def test_a_reply_streamed_while_a_batch_runs_queues_nothing_early(h):
     h.task.send(instruction("Write a title"), None)
     await h.model_called(1)
