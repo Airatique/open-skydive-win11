@@ -26,7 +26,7 @@ Paths below start at `src/open_skydive/`.
 
 ### Listening while the agent works
 
-Parakeet transcribes speech locally in `voice/`. Stable punctuation lets the app send a complete sentence while you continue speaking. When you stop speaking, the app sends the remaining text. This gives the model a useful unit of speech without starting a request for every partial transcript.
+A speech backend from `voice/backends/` transcribes speech locally. Settings pick Parakeet, GigaAM or Whisper and its checkpoint. Stable punctuation lets the app send a complete sentence while you continue speaking. When you stop speaking, the app sends the remaining text. This gives the model a useful unit of speech without starting a request for every partial transcript.
 
 In `app.py`, the panel, tray and Mac interface run on the main thread. The active task runs its own asyncio loop on another thread. Instructions enter through an inbox and task events return through Qt signals. The conversation belongs to the app and can outlive a task.
 
