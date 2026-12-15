@@ -28,13 +28,17 @@ class Strict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class PointerAction(Strict):
+class Action(Strict):
+    plan_item_id: Text | None = None
+
+
+class PointerAction(Action):
     id: ActionId
     tool: Literal["pointer"]
     instruction: str = Field(min_length=1)
 
 
-class ClickAction(Strict):
+class ClickAction(Action):
     id: ActionId
     tool: Literal["click"]
     x: Pixel
@@ -43,7 +47,7 @@ class ClickAction(Strict):
     count: int = Field(strict=True, ge=1, le=3)
 
 
-class DragAction(Strict):
+class DragAction(Action):
     id: ActionId
     tool: Literal["drag"]
     x: Pixel
@@ -52,14 +56,14 @@ class DragAction(Strict):
     to_y: Pixel
 
 
-class MoveAction(Strict):
+class MoveAction(Action):
     id: ActionId
     tool: Literal["move"]
     x: Pixel
     y: Pixel
 
 
-class ScrollAction(Strict):
+class ScrollAction(Action):
     id: ActionId
     tool: Literal["scroll"]
     x: Pixel
@@ -73,19 +77,19 @@ class ScrollAction(Strict):
         return self
 
 
-class TypeAction(Strict):
+class TypeAction(Action):
     id: ActionId
     tool: Literal["type"]
     text: str = Field(min_length=1)
 
 
-class PressKeyAction(Strict):
+class PressKeyAction(Action):
     id: ActionId
     tool: Literal["press_key"]
     keys: list[Text] = Field(min_length=1)
 
 
-class WaitAction(Strict):
+class WaitAction(Action):
     id: ActionId
     tool: Literal["wait"]
     seconds: float = Field(gt=0, le=MAX_WAIT_S)
@@ -104,7 +108,7 @@ BasicAction = Annotated[
 ]
 
 
-class ConfirmAction(Strict):
+class ConfirmAction(Action):
     id: ActionId
     tool: Literal["confirm"]
     question: str = Field(min_length=1)
@@ -148,6 +152,8 @@ class Look(Strict):
 
 
 class PlanItem(Strict):
+    id: Text
+    instruction_ids: list[Text] = Field(min_length=1)
     item: Text
     done: bool = Field(strict=True)
 
@@ -155,6 +161,13 @@ class PlanItem(Strict):
 class Decision(Strict):
     look: Look | None = None
     plan: list[PlanItem] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def require_unique_items(self) -> Self:
+        ids = [item.id for item in self.plan or []]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate plan item ids")
+        return self
 
 
 class Submit(Decision):
@@ -219,9 +232,28 @@ REPLY_ADAPTER: TypeAdapter[Any] = TypeAdapter(Reply)
 def parse_reply(text: str) -> Reply:
     document = parse_json_object(unwrap_code_fence(text.strip()))
     try:
-        return REPLY_ADAPTER.validate_python(document)
+        reply = REPLY_ADAPTER.validate_python(document)
+        validate_references(reply)
+        return reply
     except ValidationError as error:
         raise ReplyError(describe_validation_error(error)) from error
+
+
+def proposed_actions(reply: Reply) -> list[DesktopAction]:
+    if isinstance(reply, Submit):
+        return reply.actions
+    if isinstance(reply, Edit):
+        return reply.set_
+    return []
+
+
+def validate_references(reply: Reply) -> None:
+    items = {item.id for item in reply.plan or []}
+    for action in proposed_actions(reply):
+        if not action.plan_item_id:
+            raise ReplyError("Each top-level action needs a plan_item_id")
+        if items and action.plan_item_id not in items:
+            raise ReplyError(f"Unknown plan_item_id {action.plan_item_id}")
 
 
 def reply_schema() -> dict:

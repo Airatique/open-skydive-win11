@@ -34,9 +34,15 @@ TIMINGS = Timings(
 FAKES = Path(__file__).resolve().parents[2] / "dexter" / "tests" / "client"
 ADDRESS = ServerAddress("ws://127.0.0.1:8765/ws", None)
 
-ACTION_A = {"id": "a", "tool": "pointer", "instruction": "Click the title field"}
-ACTION_B = {"id": "b", "tool": "type", "text": "Draft"}
-ACTION_C = {"id": "c", "tool": "type", "text": "Agenda"}
+GOAL = [{"id": "goal", "item": "Write title", "instruction_ids": ["1"], "done": False}]
+ACTION_A = {
+    "id": "a",
+    "plan_item_id": "goal",
+    "tool": "pointer",
+    "instruction": "Click the title field",
+}
+ACTION_B = {"id": "b", "plan_item_id": "goal", "tool": "type", "text": "Draft"}
+ACTION_C = {"id": "c", "plan_item_id": "goal", "tool": "type", "text": "Agenda"}
 
 TEXTS = {
     "continue": {"kind": "continue"},
@@ -44,11 +50,11 @@ TEXTS = {
     "say": {"kind": "say", "text": "The title field is open."},
     "finish": {"kind": "finish", "text": "The title is Agenda."},
     "ask": {"kind": "ask", "text": "Which title should I use?", "choices": ["Draft", "Agenda"]},
-    "submit_ab": {"kind": "submit", "actions": [ACTION_A, ACTION_B]},
-    "submit_a": {"kind": "submit", "actions": [ACTION_A]},
-    "edit_b": {"kind": "edit", "set": [ACTION_B], "remove": []},
-    "edit_c": {"kind": "edit", "set": [ACTION_C], "remove": []},
-    "edit_a": {"kind": "edit", "set": [ACTION_A], "remove": []},
+    "submit_ab": {"kind": "submit", "plan": GOAL, "actions": [ACTION_A, ACTION_B]},
+    "submit_a": {"kind": "submit", "plan": GOAL, "actions": [ACTION_A]},
+    "edit_b": {"kind": "edit", "plan": GOAL, "set": [ACTION_B], "remove": []},
+    "edit_c": {"kind": "edit", "plan": GOAL, "set": [ACTION_C], "remove": []},
+    "edit_a": {"kind": "edit", "plan": GOAL, "set": [ACTION_A], "remove": []},
     "say_look": {
         "kind": "say",
         "text": "Checking the style.",
@@ -56,10 +62,11 @@ TEXTS = {
     },
     "submit_look": {
         "kind": "submit",
+        "plan": GOAL,
         "actions": [ACTION_A],
         "look": {"x": 10, "y": 20, "w": 30, "h": 40},
     },
-    "edit_remove": {"kind": "edit", "set": [ACTION_B], "remove": ["gone"]},
+    "edit_remove": {"kind": "edit", "plan": GOAL, "set": [ACTION_B], "remove": ["gone"]},
 }
 
 
@@ -1433,7 +1440,7 @@ async def test_each_streamed_action_plays_before_the_reply_ends(h):
     await h.model_called(1)
     on_text = h.model.on_texts[0]
 
-    await on_text(json.dumps({"kind": "submit", "actions": [ACTION_A]})[:-2])
+    await on_text(json.dumps({"kind": "submit", "plan": GOAL, "actions": [ACTION_A]})[:-2])
     assert h.desktop.streamed() == [("submit_actions", ["a"])]
 
     await on_text(open_array("submit_ab"))
@@ -1561,7 +1568,7 @@ async def test_a_final_reply_that_changes_a_streamed_action_is_told_the_streamed
     await h.model_called(1)
     await h.model.on_texts[0](open_array("submit_a"))
     changed = {**ACTION_A, "instruction": "Click the body"}
-    h.model.release(json.dumps({"kind": "submit", "actions": [changed, ACTION_B]}))
+    h.model.release(json.dumps({"kind": "submit", "plan": GOAL, "actions": [changed, ACTION_B]}))
     await h.event("acting")
     h.desktop.show(running=True, pending=("a", "b"), results=("a done",))
     await h.model_called(2)
@@ -1697,7 +1704,7 @@ async def test_work_starts_during_recorded_speech(h):
             "id": a["id"],
             "item": a["instruction"],
             "done": False,
-            "instruction_ids": [instruction(words[i]).instruction_id],
+            "instruction_ids": [str(i + 1)],
         }
         for a, i in zip(actions, [0, 0, 1, 1, 2], strict=True)
     ]

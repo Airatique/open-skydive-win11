@@ -29,8 +29,8 @@ from open_skydive.agent.reply import (
 )
 
 SHARED_EXAMPLES = [
-    '{"kind":"submit","actions":[{"id":"a","tool":"pointer","instruction":"Click the title field"},{"id":"b","tool":"type","text":"Draft"}]}',
-    '{"kind":"edit","set":[{"id":"b","tool":"type","text":"Agenda"}],"remove":[]}',
+    '{"kind":"submit","actions":[{"id":"a","plan_item_id":"goal","tool":"pointer","instruction":"Click the title field"},{"id":"b","plan_item_id":"goal","tool":"type","text":"Draft"}]}',
+    '{"kind":"edit","set":[{"id":"b","plan_item_id":"goal","tool":"type","text":"Agenda"}],"remove":[]}',
     '{"kind":"continue"}',
     '{"kind":"stop_batch"}',
     '{"kind":"ask","text":"Which title should I use?","choices":["Draft","Agenda"]}',
@@ -51,14 +51,27 @@ def test_shared_examples_parse_to_their_decision_kinds():
 
 def test_submit_with_all_eight_actions_parses():
     text = submit_text(
-        {"id": "a", "tool": "pointer", "instruction": "Click the search field"},
-        {"id": "b", "tool": "click", "x": 10, "y": 20, "button": "right", "count": 2},
-        {"id": "c", "tool": "drag", "x": 1, "y": 2, "to_x": 30, "to_y": 40},
-        {"id": "d", "tool": "move", "x": 5, "y": 6},
-        {"id": "e", "tool": "scroll", "x": 5, "y": 6, "notches": -3},
-        {"id": "f", "tool": "type", "text": "hello"},
-        {"id": "g", "tool": "press_key", "keys": ["cmd", "a"]},
-        {"id": "h", "tool": "wait", "seconds": 1.5},
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "pointer",
+            "instruction": "Click the search field",
+        },
+        {
+            "id": "b",
+            "plan_item_id": "goal",
+            "tool": "click",
+            "x": 10,
+            "y": 20,
+            "button": "right",
+            "count": 2,
+        },
+        {"id": "c", "plan_item_id": "goal", "tool": "drag", "x": 1, "y": 2, "to_x": 30, "to_y": 40},
+        {"id": "d", "plan_item_id": "goal", "tool": "move", "x": 5, "y": 6},
+        {"id": "e", "plan_item_id": "goal", "tool": "scroll", "x": 5, "y": 6, "notches": -3},
+        {"id": "f", "plan_item_id": "goal", "tool": "type", "text": "hello"},
+        {"id": "g", "plan_item_id": "goal", "tool": "press_key", "keys": ["cmd", "a"]},
+        {"id": "h", "plan_item_id": "goal", "tool": "wait", "seconds": 1.5},
     )
 
     reply = parse_reply(text)
@@ -104,7 +117,7 @@ def test_ask_without_choices_has_empty_choices():
 
 
 def test_wait_at_the_client_maximum_parses():
-    text = submit_text({"id": "a", "tool": "wait", "seconds": MAX_WAIT_S})
+    text = submit_text({"id": "a", "plan_item_id": "goal", "tool": "wait", "seconds": MAX_WAIT_S})
 
     assert parse_reply(text).actions[0].seconds == MAX_WAIT_S
 
@@ -120,8 +133,13 @@ def test_schema_uses_the_set_alias_and_lists_every_kind():
 
 def test_malformed_final_action_rejects_the_whole_reply():
     text = submit_text(
-        {"id": "a", "tool": "pointer", "instruction": "Click the title field"},
-        {"id": "b", "tool": "click", "x": 10, "button": "left", "count": 1},
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "pointer",
+            "instruction": "Click the title field",
+        },
+        {"id": "b", "plan_item_id": "goal", "tool": "click", "x": 10, "button": "left", "count": 1},
     )
 
     with pytest.raises(ReplyError, match=r"actions\.1"):
@@ -130,8 +148,8 @@ def test_malformed_final_action_rejects_the_whole_reply():
 
 def test_duplicate_ids_in_a_submit_are_rejected():
     text = submit_text(
-        {"id": "a", "tool": "type", "text": "one"},
-        {"id": "a", "tool": "type", "text": "two"},
+        {"id": "a", "plan_item_id": "goal", "tool": "type", "text": "one"},
+        {"id": "a", "plan_item_id": "goal", "tool": "type", "text": "two"},
     )
 
     with pytest.raises(ReplyError, match="duplicate"):
@@ -143,8 +161,8 @@ def test_duplicate_ids_in_an_edit_set_are_rejected():
         {
             "kind": "edit",
             "set": [
-                {"id": "a", "tool": "type", "text": "one"},
-                {"id": "a", "tool": "type", "text": "two"},
+                {"id": "a", "plan_item_id": "goal", "tool": "type", "text": "one"},
+                {"id": "a", "plan_item_id": "goal", "tool": "type", "text": "two"},
             ],
         }
     )
@@ -155,7 +173,11 @@ def test_duplicate_ids_in_an_edit_set_are_rejected():
 
 def test_edit_that_sets_and_removes_one_id_is_rejected():
     text = json.dumps(
-        {"kind": "edit", "set": [{"id": "a", "tool": "type", "text": "one"}], "remove": ["a"]}
+        {
+            "kind": "edit",
+            "set": [{"id": "a", "plan_item_id": "goal", "tool": "type", "text": "one"}],
+            "remove": ["a"],
+        }
     )
 
     with pytest.raises(ReplyError, match="both"):
@@ -173,7 +195,7 @@ def test_empty_submit_is_rejected():
 
 
 def test_unknown_action_tool_is_rejected():
-    text = submit_text({"id": "a", "tool": "hover", "x": 1, "y": 2})
+    text = submit_text({"id": "a", "plan_item_id": "goal", "tool": "hover", "x": 1, "y": 2})
 
     with pytest.raises(ReplyError, match="hover"):
         parse_reply(text)
@@ -187,18 +209,50 @@ def test_unknown_decision_kind_is_rejected():
 @pytest.mark.parametrize(
     "action",
     [
-        {"id": "", "tool": "type", "text": "x"},
-        {"id": "a", "tool": "type", "text": ""},
-        {"id": "a", "tool": "press_key", "keys": []},
-        {"id": "a", "tool": "scroll", "x": 1, "y": 2, "notches": 0},
-        {"id": "a", "tool": "wait", "seconds": 0},
-        {"id": "a", "tool": "wait", "seconds": MAX_WAIT_S + 1},
-        {"id": "a", "tool": "click", "x": 1, "y": 2, "button": "middle", "count": 1},
-        {"id": "a", "tool": "click", "x": 1, "y": 2, "button": "left", "count": 4},
-        {"id": "a", "tool": "click", "x": 1.5, "y": 2, "button": "left", "count": 1},
-        {"id": "a", "tool": "click", "x": True, "y": 2, "button": "left", "count": 1},
-        {"id": "a", "tool": "type", "text": "x", "extra": 1},
-        {"tool": "type", "text": "x"},
+        {"id": "", "plan_item_id": "goal", "tool": "type", "text": "x"},
+        {"id": "a", "plan_item_id": "goal", "tool": "type", "text": ""},
+        {"id": "a", "plan_item_id": "goal", "tool": "press_key", "keys": []},
+        {"id": "a", "plan_item_id": "goal", "tool": "scroll", "x": 1, "y": 2, "notches": 0},
+        {"id": "a", "plan_item_id": "goal", "tool": "wait", "seconds": 0},
+        {"id": "a", "plan_item_id": "goal", "tool": "wait", "seconds": MAX_WAIT_S + 1},
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "click",
+            "x": 1,
+            "y": 2,
+            "button": "middle",
+            "count": 1,
+        },
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "click",
+            "x": 1,
+            "y": 2,
+            "button": "left",
+            "count": 4,
+        },
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "click",
+            "x": 1.5,
+            "y": 2,
+            "button": "left",
+            "count": 1,
+        },
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "click",
+            "x": True,
+            "y": 2,
+            "button": "left",
+            "count": 1,
+        },
+        {"id": "a", "plan_item_id": "goal", "tool": "type", "text": "x", "extra": 1},
+        {"plan_item_id": "goal", "tool": "type", "text": "x"},
     ],
 )
 def test_invalid_action_fields_are_rejected(action):
@@ -225,7 +279,9 @@ def test_text_that_is_not_exactly_one_json_object_is_rejected(text):
 
 
 def test_error_message_does_not_echo_the_rejected_input():
-    text = submit_text({"id": "a", "tool": "type", "text": "secret-password", "extra": 1})
+    text = submit_text(
+        {"id": "a", "plan_item_id": "goal", "tool": "type", "text": "secret-password", "extra": 1}
+    )
 
     with pytest.raises(ReplyError) as error:
         parse_reply(text)
@@ -269,9 +325,15 @@ def test_prompt_examples_cover_every_decision_kind_and_action():
 
 
 def confirm_text(**changes) -> str:
-    action = {"id": "send_click", "tool": "pointer", "instruction": 'Click the "Send" button'}
+    action = {
+        "id": "send_click",
+        "plan_item_id": "goal",
+        "tool": "pointer",
+        "instruction": 'Click the "Send" button',
+    }
     step = {
         "id": "send_ok",
+        "plan_item_id": "goal",
         "tool": "confirm",
         "question": "Send this draft to Alex?",
         "action": action,
@@ -295,12 +357,13 @@ def test_confirm_holds_one_desktop_action_and_a_question():
         {
             "action": {
                 "id": "x",
+                "plan_item_id": "goal",
                 "tool": "confirm",
                 "question": "q",
-                "action": {"id": "y", "tool": "wait", "seconds": 1},
+                "action": {"id": "y", "plan_item_id": "goal", "tool": "wait", "seconds": 1},
             }
         },
-        {"action": {"id": "send_ok", "tool": "wait", "seconds": 1}},
+        {"action": {"id": "send_ok", "plan_item_id": "goal", "tool": "wait", "seconds": 1}},
         {"extra": 1},
     ],
 )
@@ -321,7 +384,7 @@ def test_prompt_uses_no_dexter_tool_names_for_actions():
         '{"kind":"say","text":""}',
         '{"kind":"finish","text":""}',
         '{"kind":"edit","remove":[""]}',
-        '{"kind":"submit","actions":[{"id":"a","tool":"press_key","keys":["cmd",""]}]}',
+        '{"kind":"submit","actions":[{"id":"a","plan_item_id":"goal","tool":"press_key","keys":["cmd",""]}]}',
     ],
 )
 def test_empty_strings_are_rejected(text):
@@ -354,7 +417,7 @@ def test_prompt_edit_examples_do_not_mix_a_rewrite_with_an_addition():
 
 LOOK = {"x": 10, "y": 20, "w": 30, "h": 40}
 KIND_TEXTS = {
-    "submit": {"actions": [{"id": "a", "tool": "wait", "seconds": 1}]},
+    "submit": {"actions": [{"id": "a", "plan_item_id": "goal", "tool": "wait", "seconds": 1}]},
     "edit": {"set": [], "remove": ["a"]},
     "continue": {},
     "stop_batch": {},
@@ -396,7 +459,7 @@ def test_a_malformed_look_is_refused(look):
 
 
 def test_a_look_inside_an_action_is_refused():
-    action = {"id": "a", "tool": "wait", "seconds": 1, "look": LOOK}
+    action = {"id": "a", "plan_item_id": "goal", "tool": "wait", "seconds": 1, "look": LOOK}
 
     with pytest.raises(ReplyError, match="look"):
         parse_reply(submit_text(action))
@@ -413,7 +476,10 @@ def test_the_prompt_tells_the_model_about_look():
     assert '"look"' in load_prompt()
 
 
-PLAN = [{"item": "Open the dialog", "done": True}, {"item": "Fill the form", "done": False}]
+PLAN = [
+    {"id": "open", "instruction_ids": ["1"], "item": "Open the dialog", "done": True},
+    {"id": "goal", "instruction_ids": ["1"], "item": "Fill the form", "done": False},
+]
 
 
 @pytest.mark.parametrize("kind", KIND_TEXTS)
@@ -421,8 +487,8 @@ def test_every_reply_kind_may_carry_a_plan(kind):
     reply = parse_reply(json.dumps({"kind": kind, **KIND_TEXTS[kind], "plan": PLAN}))
 
     assert reply.plan == [
-        PlanItem(item="Open the dialog", done=True),
-        PlanItem(item="Fill the form", done=False),
+        PlanItem(id="open", instruction_ids=["1"], item="Open the dialog", done=True),
+        PlanItem(id="goal", instruction_ids=["1"], item="Fill the form", done=False),
     ]
 
 
@@ -463,3 +529,15 @@ def test_the_prompt_puts_dexter_first_and_coordinates_only_when_it_fails_or_for_
     assert "Dexter failed on that target." in prompt
     assert "pixel-perfect precision" in prompt
     assert "often wrong" not in prompt
+
+
+def test_action_needs_a_reference_to_the_proposed_outcome():
+    action = {"id": "a", "tool": "type", "text": "Draft"}
+    with pytest.raises(ReplyError, match="plan_item_id"):
+        parse_reply(submit_text(action))
+    with pytest.raises(ReplyError, match="plan_item_id"):
+        parse_reply(
+            json.dumps(
+                {"kind": "submit", "plan": PLAN, "actions": [dict(action, plan_item_id="other")]}
+            )
+        )

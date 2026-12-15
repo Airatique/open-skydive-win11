@@ -733,7 +733,15 @@ def confirm_step(step_id, question, text):
 
 
 def submit_json(*actions):
-    return json.dumps({"kind": "submit", "actions": list(actions)})
+    return json.dumps(
+        {
+            "kind": "submit",
+            "plan": [
+                {"id": "goal", "item": "Write draft", "instruction_ids": ["1"], "done": False}
+            ],
+            "actions": [dict(action, plan_item_id="goal") for action in actions],
+        }
+    )
 
 
 DRAFT = {"id": "draft", "tool": "type", "text": "Hi"}

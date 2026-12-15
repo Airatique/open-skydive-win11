@@ -1701,9 +1701,15 @@ def build_stack(qtbot, monkeypatch, tmp_path):
 
 SUBMIT_DRAFT = {
     "kind": "submit",
+    "plan": [{"id": "goal", "item": "Write draft", "instruction_ids": ["1"], "done": False}],
     "actions": [
-        {"id": "a", "tool": "pointer", "instruction": "Click the title field"},
-        {"id": "b", "tool": "type", "text": "Draft"},
+        {
+            "id": "a",
+            "plan_item_id": "goal",
+            "tool": "pointer",
+            "instruction": "Click the title field",
+        },
+        {"id": "b", "plan_item_id": "goal", "tool": "type", "text": "Draft"},
     ],
 }
 
@@ -1720,7 +1726,7 @@ def test_a_typed_task_runs_on_the_real_agent_and_shows_the_models_say(build_stac
     assert stack.mac.focus_restores == 1
 
 
-def test_a_steer_spoken_during_a_pending_model_call_replaces_it_before_its_reply(
+def test_a_steer_spoken_during_a_pending_model_call_starts_before_its_reply(
     build_stack, qtbot, caplog
 ):
     gate = threading.Event()
@@ -1735,7 +1741,7 @@ def test_a_steer_spoken_during_a_pending_model_call_replaces_it_before_its_reply
         qtbot.waitUntil(lambda: "Now Agenda." in stack.notices(), timeout=10000)
 
     assert not gate.is_set()
-    assert stack.endpoint.cancelled == 1
+    assert stack.endpoint.cancelled == 0
     assert "to the task (answer to None): Make the title Agenda" in caplog.text
     assert not any("Make the title Agenda" in text for text in stack.endpoint.user_texts(1))
     assert any("Make the title Agenda" in text for text in stack.endpoint.user_texts(2))
@@ -1864,9 +1870,18 @@ def test_stop_during_a_drag_releases_all_input_and_never_types_the_queued_text(
     dexter.screen.drag_step_s = 0.05
     drag_then_type = {
         "kind": "submit",
+        "plan": [{"id": "goal", "item": "Write draft", "instruction_ids": ["1"], "done": False}],
         "actions": [
-            {"id": "a", "tool": "drag", "x": 0, "y": 0, "to_x": 900, "to_y": 700},
-            {"id": "b", "tool": "type", "text": "Draft"},
+            {
+                "id": "a",
+                "plan_item_id": "goal",
+                "tool": "drag",
+                "x": 0,
+                "y": 0,
+                "to_x": 900,
+                "to_y": 700,
+            },
+            {"id": "b", "plan_item_id": "goal", "tool": "type", "text": "Draft"},
         ],
     }
     stack = build_stack([drag_then_type], real_desktop(dexter))
