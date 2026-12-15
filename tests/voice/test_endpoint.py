@@ -1,3 +1,5 @@
+from inspect import Parameter, signature
+
 import pytest
 
 from open_skydive.voice.endpoint import Endpoint
@@ -72,6 +74,7 @@ def test_stable_sentence_is_submitted_without_silence(endpoint):
 
     assert texts(instructions) == ["Draw three rectangles."]
     assert instructions[0].audio.utterance_id == UTTERANCE
+    assert instructions[0].audio is not None
     assert instructions[0].audio.start_s == 0.0
     assert instructions[0].audio.end_s == pytest.approx(1.4)
 
@@ -238,6 +241,7 @@ def test_permission_final_update_returns_one_whole_answer(spoken, answer):
     instructions = endpoint.update(speech(spoken, final=True))
 
     assert texts(instructions) == [spoken]
+    assert instructions[0].audio is not None
     assert instructions[0].audio.start_s == 0.0
     assert instructions[0].audio.end_s == pytest.approx(
         (len(spoken.split()) - 1) * WORD_STEP_S + WORD_LENGTH_S
@@ -269,10 +273,8 @@ def test_begin_twice_for_one_utterance_fails(endpoint):
 
 
 def test_begin_takes_the_permission_state_only_by_keyword():
-    endpoint = Endpoint()
-
-    with pytest.raises(TypeError):
-        endpoint.begin(UTTERANCE, False)
+    parameter = signature(Endpoint.begin).parameters["permission_open"]
+    assert parameter.kind == Parameter.KEYWORD_ONLY
 
 
 def test_a_late_final_update_works_after_a_new_utterance_begins(endpoint):
@@ -343,3 +345,23 @@ def test_recorded_speech_holds_the_subject_and_predicate_until_the_value(endpoin
         speech("Second one should say Bob. Actually, make the left one yellow.", final=True)
     )
     assert texts(final) == ["Actually, make the left one yellow."]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail"),
+    [
+        ("Открой вкладку в", "Safari."),
+        ("Покажи встречи на", "завтра."),
+        ("Нет, точнее", "в пятницу."),
+    ],
+)
+def test_russian_fragments_wait_for_the_next_utterance(endpoint, prefix, tail):
+    assert endpoint.update(speech(prefix, final=True)) == []
+    endpoint.begin(2, permission_open=False)
+    assert texts(endpoint.update(speech(tail, utterance_id=2, final=True))) == [f"{prefix} {tail}"]
+
+
+def test_russian_hesitation_does_not_hide_a_refusal(endpoint):
+    assert endpoint.update(speech("Эм.", final=True)) == []
+    endpoint.begin(2, permission_open=True)
+    assert texts(endpoint.update(speech("Нет.", utterance_id=2, final=True))) == ["Нет."]
