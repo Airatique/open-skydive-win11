@@ -376,8 +376,9 @@ class Task:
         return sum(not call.superseded for call in self._calls.values()) >= self._max_calls
 
     def _supersede(self, call: Call | None) -> None:
-        if call is None or call.future is None:
+        if call is None:
             return
+        assert call.future is not None
         call.superseded, call.declined, call.failure = True, True, SUPERSEDED_NOTE
         call.future.cancel()
         self._record.event(EventKind.PROPOSAL, **call.fields, decision="superseded")

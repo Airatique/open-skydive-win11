@@ -48,6 +48,8 @@ class Call:
 
     @property
     def gives_way_to_speech(self) -> bool:
+        if self.future is None or self.future.done():
+            return False
         return not (self.for_speech or self.conflicts or self.taken or self.owed or self.superseded)
 
 
