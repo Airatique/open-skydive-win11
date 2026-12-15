@@ -338,6 +338,20 @@ def heard(text, utterance_id=1, revision=1, final=False):
     return SpeechUpdate(utterance_id, revision, words, (), final, words[-1].end_s if words else 0.0)
 
 
+class FakeDexterCheck:
+    def __init__(self):
+        self.text = None
+        self.error = None
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def __call__(self):
+        assert self.gate.wait(TASK_ENDS_WITHIN_S)
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+
 @dataclass
 class Rig:
     app: App
@@ -352,6 +366,7 @@ class Rig:
     preferences: QSettings
     sessions: Path
     clock: "Clock"
+    dexter_check: FakeDexterCheck
 
 
 @pytest.fixture
@@ -381,6 +396,7 @@ def rig(qtbot, monkeypatch, tmp_path):
     preferences = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
     clock = Clock()
     sequences = Sequences(tmp_path / "sessions", SESSION_IDLE_S, {}, clock)
+    dexter_check = FakeDexterCheck()
     app = App(
         settings,
         panel,
@@ -393,6 +409,7 @@ def rig(qtbot, monkeypatch, tmp_path):
         preferences,
         lambda: Conversation(load_prompt(), reply_schema()),
         sequences,
+        dexter_check,
     )
     yield Rig(
         app,
@@ -407,7 +424,9 @@ def rig(qtbot, monkeypatch, tmp_path):
         preferences,
         tmp_path / "sessions",
         clock,
+        dexter_check,
     )
+    dexter_check.gate.set()
     app.quit()
     for task in tasks:
         if task.hang is not None:
@@ -433,6 +452,36 @@ def test_start_shows_the_model_and_where_data_goes_before_any_task(rig):
     assert rig.panel.calls[1:] == ["mac.place", "show", "mac.start"]
     assert rig.mac.shortcut == "alt_r"
     assert rig.tasks == []
+
+
+def test_the_dexter_check_runs_in_the_background_and_shows_its_problem(rig, qtbot):
+    rig.dexter_check.text = (
+        "Dexter is starting, ready in about 40 s. The agent clicks by pixel until then."
+    )
+    rig.dexter_check.gate.clear()
+    rig.app.start()
+    rig.app.submit("open notes")
+    assert rig.tasks[0].sent == [("open notes", None)]
+    assert not any("Dexter is starting" in notice for notice in rig.panel.notices)
+    rig.dexter_check.gate.set()
+    qtbot.waitUntil(lambda: rig.dexter_check.text in rig.panel.notices, timeout=5000)
+
+
+def test_a_failed_dexter_check_shows_its_error(rig, qtbot):
+    rig.dexter_check.error = RuntimeError("probe exploded")
+    rig.app.start()
+    qtbot.waitUntil(
+        lambda: any(
+            "The Dexter check failed: probe exploded" in notice for notice in rig.panel.notices
+        ),
+        timeout=5000,
+    )
+
+
+def test_a_dexter_check_that_finds_no_problem_shows_nothing(rig, qtbot):
+    rig.app.start()
+    qtbot.wait(100)
+    assert not any("Dexter" in notice for notice in rig.panel.notices)
 
 
 def test_first_typed_message_starts_a_task_and_later_ones_steer_it(rig):
@@ -1767,6 +1816,7 @@ def build_stack(qtbot, monkeypatch, tmp_path):
             QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat),
             lambda: Conversation(load_prompt(), reply_schema()),
             Sequences(settings.sessions_dir, settings.session_idle_s, settings.summary),
+            lambda: None,
         )
         stacks.append(
             Stack(

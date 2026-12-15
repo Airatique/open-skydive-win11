@@ -135,6 +135,32 @@ def test_pauses_out_of_order_are_rejected(valid_env: pytest.MonkeyPatch):
         Settings.load()
 
 
+@pytest.mark.parametrize("value", [None, ""])
+def test_no_dexter_url_starts_without_dexter(valid_env: pytest.MonkeyPatch, value):
+    if value is None:
+        valid_env.delenv("DEXTER_SERVER_URL")
+    else:
+        valid_env.setenv("DEXTER_SERVER_URL", value)
+
+    settings = Settings.load()
+
+    assert settings.dexter_server_url is None
+    assert settings.dexter_address is None
+
+
+def test_a_set_dexter_url_gives_its_address(valid_env: pytest.MonkeyPatch):
+    valid_env.setenv("DEXTER_SERVER_URL", "https://api.steelmanlabs.com")
+    valid_env.setenv("DEXTER_API_KEY", "dexter-key")
+
+    address = Settings.load().dexter_address
+
+    assert (address.url, address.key, address.hosted) == (
+        "https://api.steelmanlabs.com",
+        "dexter-key",
+        True,
+    )
+
+
 def test_blank_dexter_key_is_none(valid_env: pytest.MonkeyPatch):
     valid_env.setenv("DEXTER_API_KEY", "")
 

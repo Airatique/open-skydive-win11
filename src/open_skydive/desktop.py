@@ -532,7 +532,7 @@ class Desktop:
     def __init__(
         self,
         adapter: Adapter,
-        address: ServerAddress,
+        address: ServerAddress | None,
         pointer_timeout_s: float,
         idle_timeout_s: float,
         pointer_retries: int,

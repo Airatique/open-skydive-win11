@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 import click
-from dexter_client import PermissionMissing, ServerAddress
+from dexter_client import PermissionMissing
 from PySide6.QtCore import Property, QCoreApplication, QObject, QSettings, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
@@ -27,6 +27,7 @@ from open_skydive.agent.model import Model
 from open_skydive.agent.reply import load_prompt, reply_schema
 from open_skydive.agent.task import CONFIRM_VERDICTS, Task
 from open_skydive.desktop import Desktop
+from open_skydive.dexter_status import check_dexter
 from open_skydive.panel.caption import Caption
 from open_skydive.panel.panel import Panel, VoiceState, WorkState
 from open_skydive.panel.tray import Tray
@@ -92,12 +93,19 @@ class Heard:
     permission_open: bool
 
 
+def dexter_line(url: str | None) -> str:
+    if url is None:
+        return "Dexter is off, so the agent clicks by pixel."
+    return f"Dexter gets screen images and pointer instructions from {url}."
+
+
 class App(QObject):
     event_arrived = Signal(object, object)
     run_ended = Signal(object, object)
     focus_requested = Signal(object)
     show_batch_steps_changed = Signal(bool)
     show_speech_changed = Signal(bool)
+    dexter_checked = Signal(object)
 
     def __init__(
         self,
@@ -112,6 +120,7 @@ class App(QObject):
         preferences: QSettings,
         make_conversation: Callable[[], Conversation],
         sequences: Sequences,
+        check_dexter: Callable[[], str | None],
     ) -> None:
         super().__init__()
         self._settings = settings
@@ -126,6 +135,7 @@ class App(QObject):
         self._preferences = preferences
         self._make_conversation = make_conversation
         self._sequences = sequences
+        self._check_dexter = check_dexter
         self._utterance_pcm: dict[int, bytes] = {}
         self._conversation = make_conversation()
         self._run: Run | None = None
@@ -138,6 +148,7 @@ class App(QObject):
         self.event_arrived.connect(self._show_event)
         self.run_ended.connect(self._finish_run)
         self.focus_requested.connect(self._restore_focus_now)
+        self.dexter_checked.connect(self._show_dexter_check)
         panel.submitted.connect(self._submit_from_panel)
         panel.choice_picked.connect(self._pick_choice)
         panel.toggle_requested.connect(self.toggle_listening)
@@ -165,17 +176,32 @@ class App(QObject):
         transcriber.updated.connect(self._take_update)
         transcriber.failed.connect(self._show_transcription_failure)
 
+    def _run_dexter_check(self) -> None:
+        try:
+            text = self._check_dexter()
+        except Exception as error:
+            logger.exception("the Dexter check failed")
+            text = (
+                f"The Dexter check failed: {error}. The agent clicks by pixel until Dexter works."
+            )
+        self.dexter_checked.emit(text)
+
+    @Slot(object)
+    def _show_dexter_check(self, text: str | None) -> None:
+        if text is not None and not self._closed:
+            self._panel.notify(text)
+
     def start(self) -> None:
         self._panel.set_model(
             f"Model {self._settings.openai_model} at {self._settings.openai_base_url}. "
             "Instructions and screenshots go to that endpoint. "
             "Early planning while you speak adds requests to it. "
-            "Audio stays on this Mac. "
-            f"Dexter gets screen images and pointer instructions from {self._settings.dexter_server_url}."
+            "Audio stays on this Mac. " + dexter_line(self._settings.dexter_server_url)
         )
         self._mac.place(self._panel.input_window, self._panel.notices_window)
         self._panel.show()
         self._tray.show()
+        threading.Thread(target=self._run_dexter_check, name="dexter-check", daemon=True).start()
         try:
             missing = self._mac.request_permissions() + self._microphone.request_permission()
             if missing:
@@ -749,10 +775,7 @@ def main() -> None:
     name_process(APP_NAME)
     qt = QApplication(sys.argv)
     mac = Mac()
-    address = ServerAddress(
-        settings.dexter_server_url,
-        None if settings.dexter_api_key is None else settings.dexter_api_key.get_secret_value(),
-    )
+    address = settings.dexter_address
     prompt = load_prompt()
     schema = reply_schema()
 
@@ -791,6 +814,7 @@ def main() -> None:
             prompt, schema, compact_tokens=settings.compact_tokens, keep_turns=settings.keep_turns
         ),
         Sequences(settings.sessions_dir, settings.session_idle_s, settings.summary),
+        partial(check_dexter, address),
     )
     app.start()
     qt.aboutToQuit.connect(app.quit)

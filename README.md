@@ -14,6 +14,7 @@ Supported:
 - Agent questions for you.
 - Approvals on irreversible actions.
 - Concurrent execution – agent can start working before you are done speaking.
+- The panel and its bubbles are visible only to you. The agent does not see them, and its clicks pass through them.
 
 ## Quick start
 
@@ -47,7 +48,7 @@ uv run python -m open_skydive.bundle
 
 - A Mac with Apple silicon. Parakeet runs on the Mac with MLX.
 - [uv](https://docs.astral.sh/uv/). It installs Python 3.13 for you.
-- A Dexter-1 server.
+- Optional: a Dexter-1 server. Without one, the agent clicks by pixel.
 - An OpenAI-compatible Responses API endpoint with a model that accepts screenshots.
 
 ## Running the Dexter server
@@ -61,7 +62,7 @@ uv sync
 uv run dexter-server serve --host 127.0.0.1 --port 8765 --device mlx
 ```
 
-The default `DEXTER_SERVER_URL` in `.env.example` points to this server. The MLX server has 700 ms or more of round-trip latency. The model was not trained for that delay, so some gestures fail. For better results, run the server on a 4090-class GPU and set `DEXTER_SERVER_URL` to its address.
+Set `DEXTER_SERVER_URL` to `ws://127.0.0.1:8765/ws` to use this server. The MLX server has 700 ms or more of round-trip latency. The model was not trained for that delay, so some gestures fail. For better results, run the server on a 4090-class GPU and set `DEXTER_SERVER_URL` to its address.
 
 ## Settings
 
@@ -71,7 +72,7 @@ The default `DEXTER_SERVER_URL` in `.env.example` points to this server. The MLX
 - `OPENAI_API_KEY` is the key for that endpoint.
 - `OPENAI_MODEL` is the model name or gateway alias. The model must accept screenshots.
 - `OPENAI_MODEL_PARAMS` is a JSON object of extra request fields. It cannot hold `model`, `input`, `store`, `include` or `text`.
-- `DEXTER_SERVER_URL` is the Dexter-1 server. `DEXTER_API_KEY` is its key. An `https://` address needs a key.
+- `DEXTER_SERVER_URL` is the Dexter-1 server. Leave it empty to work without Dexter. `DEXTER_API_KEY` is its key. An `https://` address needs a key. At startup the app checks Dexter in the background and shows a bubble when it is off, not answering or still starting.
 - `DEXTER_POINTER_TIMEOUT_S` limits each pointer attempt to two seconds by default. `DEXTER_IDLE_TIMEOUT_S` stops it after half a second without a first press or scroll.
 - `DEXTER_POINTER_RETRIES` allows four retries after a timeout with no press or scroll.
 - `DEXTER_IDLE_REPLAYS` allows three retries when Dexter reports completion without a press or scroll. 

@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     max_model_calls: PositiveInt = 2
     openai_model: str
     openai_model_params: dict[str, Any] = {}
-    dexter_server_url: str = "ws://127.0.0.1:8765/ws"
+    dexter_server_url: str | None = None
     dexter_pointer_retries: int = Field(4, ge=0)
     dexter_idle_replays: int = Field(3, ge=0)
     dexter_idle_timeout_s: float = Field(0.5, gt=0, le=MAX_POINTER_TIMEOUT_S)
@@ -117,12 +117,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_dexter_address(self) -> "Settings":
-        key = self.dexter_api_key.get_secret_value() if self.dexter_api_key else None
         try:
-            ServerAddress(self.dexter_server_url, key)
+            if self.dexter_address is None:
+                return self
         except ValueError as error:
-            raise ValueError(describe_address_error(self.dexter_server_url)) from error
+            raise ValueError(describe_address_error(str(self.dexter_server_url))) from error
         return self
+
+    @property
+    def dexter_address(self) -> ServerAddress | None:
+        if self.dexter_server_url is None:
+            return None
+        key = self.dexter_api_key.get_secret_value() if self.dexter_api_key else None
+        return ServerAddress(self.dexter_server_url, key)
 
 
 def describe_address_error(url: str) -> str:
