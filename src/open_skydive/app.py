@@ -39,10 +39,15 @@ from open_skydive.session_record import (
 )
 from open_skydive.settings import Settings, SettingsError
 from open_skydive.single_instance import AlreadyRunning, default_lock_path, hold_single_instance
-from open_skydive.voice.backends import load_backend
+from open_skydive.voice.backends import BackendUnavailable, load_backend
 from open_skydive.voice.endpoint import Endpoint, new_instruction_id
 from open_skydive.voice.microphone import SAMPLE_BYTES, SAMPLE_RATE, Microphone
-from open_skydive.voice.transcription import SpeechUpdate, Transcriber, TranscriptionFailure
+from open_skydive.voice.transcription import (
+    SpeechUpdate,
+    Transcriber,
+    TranscriptionError,
+    TranscriptionFailure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -731,6 +736,13 @@ class App(QObject):
         self._panel.notify(text)
 
 
+def open_transcriber(settings: Settings) -> Transcriber:
+    try:
+        return Transcriber(lambda: load_backend(settings.speech_backend, settings.speech_model))
+    except (BackendUnavailable, TranscriptionError) as error:
+        raise click.ClickException(str(error)) from error
+
+
 @click.command()
 def main() -> None:
     logging.basicConfig(
@@ -776,6 +788,7 @@ def main() -> None:
             restore_focus=lambda: app.restore_focus_from_task(),
         )
 
+    transcriber = open_transcriber(settings)
     panel = Panel()
     tray = Tray()
     app = App(
@@ -783,7 +796,7 @@ def main() -> None:
         panel,
         mac,
         Microphone(settings.timings),
-        Transcriber(lambda: load_backend(settings.speech_backend, settings.speech_model)),
+        transcriber,
         make_task,
         Caption(),
         tray,

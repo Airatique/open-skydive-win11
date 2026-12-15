@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import dexter_client.session as session_module
 import httpx
+import click
 import pytest
 from dexter_client import Permission, PermissionMissing, ServerAddress
 from pydantic import SecretStr
@@ -32,7 +33,13 @@ from open_skydive.desktop import Desktop
 from open_skydive.panel.panel import Panel, VoiceState, WorkState
 from open_skydive.session_record import Sequences
 from open_skydive.settings import Settings, Timings
-from open_skydive.voice.transcription import SpeechUpdate, TranscriptionFailure, Word
+from open_skydive.voice.backends import BackendUnavailable
+from open_skydive.voice.transcription import (
+    SpeechUpdate,
+    TranscriptionError,
+    TranscriptionFailure,
+    Word,
+)
 
 
 @dataclass(frozen=True)
@@ -2115,3 +2122,21 @@ def test_typed_clarification_completes_the_unfinished_speech(rig):
     rig.app.submit("browser")
     assert rig.tasks[1].sent == [("Open the browser", None)]
     assert not rig.panel.question[0]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BackendUnavailable("The gigaam speech backend needs gigaam. Run: uv sync --extra gigaam"),
+        TranscriptionError("The GigaAM model v4_ctc has no e2e head with punctuation"),
+    ],
+)
+def test_a_speech_backend_that_cannot_load_stops_startup_with_its_message(monkeypatch, error):
+    def fail(name, model):
+        raise error
+
+    monkeypatch.setattr(app_module, "load_backend", fail)
+    settings = SimpleNamespace(speech_backend="gigaam", speech_model="v4_rnnt")
+
+    with pytest.raises(click.ClickException, match=str(error)):
+        app_module.open_transcriber(settings)
