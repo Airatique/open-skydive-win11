@@ -12,6 +12,9 @@ CORRECTION_MARKERS = (
     ("i", "mean"),
     ("sorry",),
     ("instead",),
+    ("нет", "точнее"),
+    ("я", "имею", "в", "виду"),
+    ("точнее",),
 )
 UNFINISHED_WORDS = frozenset(
     (
@@ -43,6 +46,18 @@ UNFINISHED_WORDS = frozenset(
         "want",
         "make",
         "add",
+        "в",
+        "во",
+        "на",
+        "под",
+        "над",
+        "из",
+        "для",
+        "между",
+        "через",
+        "или",
+        "чтобы",
+        "затем",
     )
 )
 NOT_WORD_CHARACTERS = re.compile(r"[^\w'-]")
@@ -159,9 +174,8 @@ class Endpoint:
 
 
 def is_filler(words: list[Word]) -> bool:
-    return all(
-        normalize(word.text) in {"", "um", "uh", "erm", "umm", "uhh", "hmm"} for word in words
-    )
+    fillers = {"", "um", "uh", "erm", "umm", "uhh", "hmm", "эм", "э-э", "эээ", "хм"}
+    return all(normalize(word.text) in fillers for word in words)
 
 
 def incomplete(words: list[Word]) -> bool:

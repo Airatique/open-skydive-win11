@@ -1,5 +1,7 @@
 import importlib
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -49,3 +51,16 @@ def test_shared_app_dependencies_import(module):
 @pytest.mark.parametrize("module", PRIVATE_PACKAGES)
 def test_private_steelman_packages_are_not_installed(module):
     assert importlib.util.find_spec(module) is None
+
+
+def test_the_base_app_loads_no_optional_speech_library():
+    script = (
+        "import sys\n"
+        "import open_skydive.app\n"
+        "import open_skydive.voice.backends.parakeet\n"
+        "print(sorted({'torch', 'gigaam', 'mlx_whisper'} & set(sys.modules)))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"

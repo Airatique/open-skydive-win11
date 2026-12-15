@@ -17,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.exceptions import SettingsError as EnvironmentReadError
 
 from open_skydive.agent.model import RESERVED_MODEL_PARAMS
+from open_skydive.voice.backends import SpeechBackend
 
 OPENAI_SCHEMES = ("http", "https")
 RISING_PAUSES = ("pause_snapshot_ms", "end_pause_ms")
@@ -57,6 +58,7 @@ class Settings(BaseSettings):
     dexter_idle_timeout_s: float = Field(0.5, gt=0, le=MAX_POINTER_TIMEOUT_S)
     dexter_pointer_timeout_s: float = Field(2.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
     dexter_api_key: SecretStr | None = None
+    speech_backend: SpeechBackend = "parakeet"
     speech_model: str = "mlx-community/parakeet-tdt-0.6b-v2"
     listen_shortcut: str = "alt_r"
     snapshot_interval_ms: PositiveInt = 300

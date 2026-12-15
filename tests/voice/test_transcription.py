@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 
-from open_skydive.voice import transcription
+from open_skydive.voice.backends import parakeet
 from open_skydive.voice.microphone import SAMPLE_RATE
 from open_skydive.voice.transcription import (
     Transcriber,
@@ -454,14 +454,15 @@ class FakeModel:
         self.entered.clear()
 
     def release(self):
+        assert self.gate is not None
         self.gate.set()
 
 
 @pytest.fixture(autouse=True)
 def fake_model(monkeypatch):
     FakeModel.instances = []
-    monkeypatch.setattr(transcription, "from_pretrained", FakeModel)
-    monkeypatch.setattr(transcription, "get_logmel", lambda audio, config: np.array(audio))
+    monkeypatch.setattr(parakeet, "from_pretrained", FakeModel)
+    monkeypatch.setattr(parakeet, "get_logmel", lambda audio, config: np.array(audio))
     return FakeModel
 
 
@@ -487,7 +488,7 @@ def transcriber():
     created = []
 
     def make():
-        instance = Transcriber(MODEL_ID)
+        instance = Transcriber(lambda: parakeet.load(MODEL_ID))
         created.append(instance)
         return instance, FakeModel.instances[-1], Collector(instance)
 
@@ -507,10 +508,10 @@ def test_a_model_that_fails_to_load_fails_the_constructor(monkeypatch):
     def broken(model_id):
         raise OSError(f"no such model {model_id}")
 
-    monkeypatch.setattr(transcription, "from_pretrained", broken)
+    monkeypatch.setattr(parakeet, "from_pretrained", broken)
 
-    with pytest.raises(OSError, match="no such model"):
-        Transcriber(MODEL_ID)
+    with pytest.raises(TranscriptionError, match=f"Parakeet checkpoint {MODEL_ID}: no such model"):
+        Transcriber(lambda: parakeet.load(MODEL_ID))
 
 
 def test_one_model_serves_every_utterance(transcriber):

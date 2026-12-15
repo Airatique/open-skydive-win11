@@ -25,6 +25,10 @@ dependencies = [
     "parakeet-mlx>=0.8.1",
 ]
 
+[project.optional-dependencies]
+gigaam = ["gigaam[torch]==1.0.0"]
+whisper = ["mlx-whisper>=0.4.3"]
+
 [project.scripts]
 open-skydive = "open_skydive.app:main"
 
@@ -32,6 +36,7 @@ open-skydive = "open_skydive.app:main"
 packages = ["src/open_skydive"]
 
 [tool.uv.sources]
+gigaam = { git = "https://github.com/salute-developers/GigaAM.git", rev = "323ca6982c2238f9a7dd728e769dce09e1bcb908" }
 dexter-interfaces = { path = "dexter/src/interfaces", editable = true }
 dexter-client = { path = "dexter/src/client", editable = true }
 dexter-adapter-mac = { path = "dexter/src/adapters/mac", editable = true }
@@ -103,3 +108,6 @@ dev = [
     "ruff==0.15.6",
     "ty>=0.0.74",
 ]
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["gigaam", "torch", "mlx_whisper", "mlx_whisper.**"]
