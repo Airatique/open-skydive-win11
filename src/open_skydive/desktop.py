@@ -71,6 +71,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 GATE_POLL_S = 0.05
+TYPING_HOLD = "the user typing"
+QUESTION_HOLD = "an answer to the question"
 APPROVED = "approved"
 REJECTED = "rejected"
 CANCELLED = "cancelled"
@@ -122,30 +124,37 @@ class PointerFailed(Exception):
         super().__init__(f"the pointer ended {reason} after {end.seconds:g} s: {instruction}")
 
 
-class TypingHold:
+class ActionHold:
     def __init__(self) -> None:
+        self.reasons: set[str] = set()
+        self.guard = threading.Lock()
         self.released = threading.Event()
         self.released.set()
 
-    def hold(self) -> None:
-        self.released.clear()
+    def hold(self, reason: str) -> None:
+        with self.guard:
+            self.reasons.add(reason)
+            self.released.clear()
 
-    def release(self) -> None:
-        self.released.set()
+    def release(self, reason: str) -> None:
+        with self.guard:
+            self.reasons.discard(reason)
+            if not self.reasons:
+                self.released.set()
 
     def wait(self, stopped: threading.Event) -> None:
         while not self.released.wait(GATE_POLL_S):
             if stopped.is_set():
-                raise TypingHeld("the batch stopped while the user typed")
+                raise ActionHeld(f"the batch stopped while held for {', '.join(self.reasons)}")
 
 
-class TypingHeld(Exception):
+class ActionHeld(Exception):
     pass
 
 
 @dataclass(frozen=True)
 class HeldPointer(Pointer):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
     idle_s: float = field(kw_only=True)
     view: Rect
     window: int | None = field(kw_only=True)
@@ -202,7 +211,7 @@ class HeldPointer(Pointer):
 
 @dataclass(frozen=True)
 class HeldClick(Click):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -211,7 +220,7 @@ class HeldClick(Click):
 
 @dataclass(frozen=True)
 class HeldDrag(Drag):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -220,7 +229,7 @@ class HeldDrag(Drag):
 
 @dataclass(frozen=True)
 class HeldMove(Move):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -229,7 +238,7 @@ class HeldMove(Move):
 
 @dataclass(frozen=True)
 class HeldScroll(Scroll):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -238,7 +247,7 @@ class HeldScroll(Scroll):
 
 @dataclass(frozen=True)
 class HeldType(Type):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -247,7 +256,7 @@ class HeldType(Type):
 
 @dataclass(frozen=True)
 class HeldKey(Key):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -256,7 +265,7 @@ class HeldKey(Key):
 
 @dataclass(frozen=True)
 class HeldWait(Wait):
-    hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    hold: ActionHold = field(kw_only=True, compare=False, repr=False)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
@@ -517,7 +526,7 @@ class Desktop:
         self.unread_events: list[Event] = []
         self.reader = threading.Lock()
         self.gates: list[Gate] = []
-        self.typing = TypingHold()
+        self.holds = ActionHold()
         self.looking: tuple[Rect, Rect] | None = None
 
     def open(self) -> None:
@@ -550,10 +559,16 @@ class Desktop:
             session.close()
 
     def hold_keyboard(self) -> None:
-        self.typing.hold()
+        self.holds.hold(TYPING_HOLD)
 
     def release_keyboard(self) -> None:
-        self.typing.release()
+        self.holds.release(TYPING_HOLD)
+
+    def hold_for_question(self) -> None:
+        self.holds.hold(QUESTION_HOLD)
+
+    def release_for_answer(self) -> None:
+        self.holds.release(QUESTION_HOLD)
 
     def cancel_gates(self) -> None:
         with self.guard:
@@ -846,21 +861,21 @@ ACTIONS = {
         idle_replays=desktop.idle_replays,
         end=EndRule.STATUS,
         id=r.id,
-        hold=desktop.typing,
+        hold=desktop.holds,
     ),
     "click": lambda r, f, d, desktop: HeldClick(
-        f.point(r.x, r.y), r.button, r.count, id=r.id, hold=desktop.typing
+        f.point(r.x, r.y), r.button, r.count, id=r.id, hold=desktop.holds
     ),
     "drag": lambda r, f, d, desktop: HeldDrag(
-        f.point(r.x, r.y), f.point(r.to_x, r.to_y), id=r.id, hold=desktop.typing
+        f.point(r.x, r.y), f.point(r.to_x, r.to_y), id=r.id, hold=desktop.holds
     ),
-    "move": lambda r, f, d, desktop: HeldMove(f.point(r.x, r.y), id=r.id, hold=desktop.typing),
+    "move": lambda r, f, d, desktop: HeldMove(f.point(r.x, r.y), id=r.id, hold=desktop.holds),
     "scroll": lambda r, f, d, desktop: HeldScroll(
-        f.point(r.x, r.y), r.notches, id=r.id, hold=desktop.typing
+        f.point(r.x, r.y), r.notches, id=r.id, hold=desktop.holds
     ),
-    "type": lambda r, f, d, desktop: HeldType(r.text, id=r.id, hold=desktop.typing),
-    "press_key": lambda r, f, d, desktop: HeldKey(r.keys, id=r.id, hold=desktop.typing),
-    "wait": lambda r, f, d, desktop: HeldWait(r.seconds, id=r.id, hold=desktop.typing),
+    "type": lambda r, f, d, desktop: HeldType(r.text, id=r.id, hold=desktop.holds),
+    "press_key": lambda r, f, d, desktop: HeldKey(r.keys, id=r.id, hold=desktop.holds),
+    "wait": lambda r, f, d, desktop: HeldWait(r.seconds, id=r.id, hold=desktop.holds),
     "confirm": lambda r, f, d, desktop: ConfirmedAction(
         r.question,
         describe_action(r.action),

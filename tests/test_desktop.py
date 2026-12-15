@@ -1573,3 +1573,22 @@ def test_drag_can_continue_after_the_idle_deadline_inside_a_clipped_window(rig, 
     assert rig.settle().last.held is None
     assert f"pointer:Drag:{Rect(0,40,450,300)}:3" in rig.thin.calls
     assert len([event for event in rig.screen.events if event[0] == "apply"]) == 2
+
+
+def test_an_action_hold_opens_only_after_every_reason_is_released():
+    hold = desktop_module.ActionHold()
+    hold.hold(desktop_module.QUESTION_HOLD)
+    hold.hold(desktop_module.TYPING_HOLD)
+    hold.release(desktop_module.TYPING_HOLD)
+
+    assert not hold.released.is_set()
+
+    stopped = threading.Event()
+    stopped.set()
+    with pytest.raises(desktop_module.ActionHeld, match="an answer to the question"):
+        hold.wait(stopped)
+
+    hold.release(desktop_module.QUESTION_HOLD)
+
+    assert hold.released.is_set()
+    hold.wait(threading.Event())

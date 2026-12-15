@@ -132,14 +132,17 @@ class Plan:
         if isinstance(reply, Edit):
             for key in reply.remove:
                 self.progress[key] = "removed"
-        actions = proposed_actions(reply)
+        self._record_actions(proposed_actions(reply), seq)
+        if changes_plan(reply):
+            self.revision += 1
+
+    def _record_actions(self, actions: list[DesktopAction], seq: int) -> None:
         self.sent.update(action_ids(actions))
         for action in actions:
             self.actions[action.id] = action
             self.progress[action.id] = "submitted"
             assert action.plan_item_id is not None
             self.latest[action.plan_item_id] = seq
-        self.revision += 1
 
     def _merge(self, items: list[PlanItem], base: Snapshot, seq: int) -> None:
         for item in items:
@@ -184,3 +187,7 @@ class Plan:
                 "Send them again with new ids."
             )
         return None
+
+
+def changes_plan(reply: Reply) -> bool:
+    return isinstance(reply, Submit | Edit) or reply.plan is not None

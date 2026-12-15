@@ -22,7 +22,7 @@ If the meaning is still unclear after you rebuild it, `ask`, and quote your best
 - `edit` changes the running batch. `set` holds actions and `remove` holds ids. Use it to add the next actions after the queue and to follow a user's correction.
 - `continue` lets the batch run on.
 - `stop_batch` stops the running batch and keeps the task. Use it only when the batch does the wrong thing and cannot be fixed with `edit`. Send a new `submit` on the next turn.
-- `ask` puts a question to the user. `text` is the question. `choices` is an optional list of short answers.
+- `ask` puts a question to the user. `text` is the question. `choices` is an optional list of short answers. The batch pauses until the user answers. Steps you sent stay queued and play after the answer.
 - `say` shows a short progress note. It does not end your turn. While no batch runs, you get one more turn after a `say`, and you must then `submit`, `ask` or `finish`. To wait for the user, use `ask`. Use `say` rarely.
 - `finish` ends the task. `text` states the result you checked on the screenshot. Use it only when nothing plays, nothing is queued and the screenshot shows every item of your plan done. If an item cannot be done, `text` names it and says why.
 

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+QUESTION_PAUSE_NOTE = "The batch is paused until the user answers your question."
 STALE_FRAME_NOTE = (
     "The display changed after you saw the frame. Nothing was sent. "
     "Look at the new frame and reply again."
@@ -386,11 +387,7 @@ class Task:
             )
 
     def _can_reconcile(self) -> bool:
-        return (
-            self._question is None
-            and bool(self._conflicts)
-            and not any(call.conflicts for call in self._calls.values())
-        )
+        return bool(self._conflicts) and not any(call.conflicts for call in self._calls.values())
 
     async def _schedule(self, observation: Observation) -> None:
         self._route_messages()
@@ -400,7 +397,7 @@ class Task:
             self._instructions.append(message.instruction)
             self._add_message(message)
             await self._launch(observation)
-        if self._question is not None or not self._instructions:
+        if not self._instructions:
             return
         if self._can_reconcile():
             conflicts, self._conflicts = self._conflicts, []
@@ -411,7 +408,7 @@ class Task:
             ]
             if remaining:
                 await self._launch(observation, remaining)
-        elif not pending and self._needs_check(observation):
+        elif self._question is None and not pending and self._needs_check(observation):
             await self._launch(observation)
 
     def _needs_check(self, observation: Observation) -> bool:
@@ -433,6 +430,8 @@ class Task:
         state = "\n".join(
             [screen.state, *carried, f"Through instruction {seq}", self._plan.describe()]
         )
+        if self._question is not None:
+            state += f"\n{QUESTION_PAUSE_NOTE}"
         if conflicts:
             state += (
                 "\nReconcile these unexecuted proposals against the current screen:\n"
@@ -585,7 +584,7 @@ class Task:
             )
 
     def _resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
-        if self._question is not None or call.base.batch < self._plan.closed_batch:
+        if call.base.batch < self._plan.closed_batch:
             return Resolution.COVERED
         if not isinstance(reply, Submit | Edit):
             return self._control_resolution(call, reply, current)
@@ -613,7 +612,7 @@ class Task:
             case Finish():
                 await self._finish(reply)
             case Ask():
-                await self._on_ask(reply, current)
+                self._on_ask(reply)
             case StopBatch():
                 await self._stop_current(current)
             case Say() | Continue():
@@ -702,15 +701,13 @@ class Task:
         with self._lock:
             self._intake_closed = True
 
-    async def _on_ask(self, reply: Ask, observation: Observation) -> None:
-        await self._call(self._desktop.stop_batch)
-        self._withdraw_confirm()
-        self._plan.close_batch()
+    def _on_ask(self, reply: Ask) -> None:
+        self._desktop.hold_for_question()
         self._question = uuid.uuid4().hex
         self._emit(TaskEvent("question", reply.text, self._question, tuple(reply.choices)))
 
     async def _stream_actions(self, call: _Call, reply: Submit, current: Observation) -> None:
-        if call.failure or self._question or call.base.revision != self._plan.revision:
+        if call.failure or call.base.revision != self._plan.revision:
             return
         if not call.taken and (
             current.running or current.held or any(c.taken for c in self._calls.values())
@@ -850,6 +847,7 @@ class Task:
         self._conversation.add_answer(instruction, question_id, len(self._instructions))
         self._emit(TaskEvent("answer_accepted", instruction.text, question_id))
         self._question = None
+        self._desktop.release_for_answer()
 
     def _track_confirm(self, observation: Observation) -> None:
         request = observation.confirming

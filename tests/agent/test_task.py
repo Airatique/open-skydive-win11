@@ -220,6 +220,12 @@ class FakeDesktop:
     def reject(self, request):
         self.verdicts.append(("reject", request))
 
+    def hold_for_question(self):
+        self.calls.append("hold_for_question")
+
+    def release_for_answer(self):
+        self.calls.append("release_for_answer")
+
     def stop_batch(self):
         if not self.is_open:
             raise RuntimeError("the desktop is not open")
@@ -538,13 +544,14 @@ async def test_a_model_stop_batch_stops_the_batch_and_keeps_the_task(h):
 
 
 @scenario
-async def test_ask_stops_the_batch_before_the_question_and_blocks_actions(h):
+async def test_ask_pauses_the_batch_before_the_question_and_keeps_its_steps(h):
     h.task.send(instruction("Write a title"), None)
     await h.reply(1, "ask")
     question = await h.event("question")
     await asyncio.sleep(0.02)
 
-    assert h.desktop.calls.index("stop_batch") < h.desktop.calls.index(("event", "question"))
+    assert "stop_batch" not in h.desktop.calls
+    assert h.desktop.calls.index("hold_for_question") < h.desktop.calls.index(("event", "question"))
     assert question.text == "Which title should I use?"
     assert question.choices == ("Draft", "Agenda")
     assert question.question_id
@@ -577,9 +584,33 @@ async def test_the_matching_answer_is_accepted_once_and_resumes_the_task(h):
 
     assert accepted.text == "Agenda"
     assert h.conversation.users == [("Write a title", None), ("Agenda", question.question_id)]
-    assert h.desktop.calls.index("stop_batch") < h.desktop.calls.index(
+    assert "stop_batch" not in h.desktop.calls
+    assert h.desktop.calls.index("release_for_answer") < h.desktop.calls.index(
         ("apply", reply_of("submit_ab"))
     )
+
+
+@scenario
+async def test_steps_that_land_while_a_question_is_open_are_queued_behind_it(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    h.task.send(instruction("The left one"), None)
+    await h.model_called(2)
+    h.model.waiting[1].set_result(text_of("ask"))
+    question = await h.event("question")
+    h.model.waiting[0].set_result(text_of("submit_ab"))
+    await h.until(lambda: h.desktop.applied(), "the steps join the paused batch")
+
+    assert h.desktop.applied() == [reply_of("submit_ab")]
+    assert "stop_batch" not in h.desktop.calls
+    assert "release_for_answer" not in h.desktop.calls
+
+    h.task.send(instruction("Agenda"), question.question_id)
+    await h.event("answer_accepted")
+    await h.model_called(3)
+
+    assert h.desktop.calls.count("release_for_answer") == 1
+    assert task_module.QUESTION_PAUSE_NOTE not in json.dumps(h.model.requests[2])
 
 
 @scenario

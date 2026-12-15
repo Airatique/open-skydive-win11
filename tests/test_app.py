@@ -1513,6 +1513,12 @@ class StubDesktop:
     def look(self, look, observation):
         pass
 
+    def hold_for_question(self):
+        self.calls.append("hold_for_question")
+
+    def release_for_answer(self):
+        self.calls.append("release_for_answer")
+
     def stop_batch(self):
         self.calls.append("stop_batch")
         self.running = False
