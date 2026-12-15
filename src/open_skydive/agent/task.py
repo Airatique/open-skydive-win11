@@ -340,9 +340,10 @@ class Task:
     async def _play(self) -> None:
         while not self._ended:
             await self._wait_for_event()
+            ready = not self._output.empty()
             observation = await self._observe()
             await self._schedule(observation)
-            if not self._output.empty():
+            if ready:
                 await self._process(self._output.get_nowait(), observation)
 
     async def _wait_for_event(self) -> None:
@@ -686,9 +687,7 @@ class Task:
             return
         self._owes_turn = True
         if observation.held is not None:
-            self._carried.append(
-                f"The batch is held at {observation.held}. Rewrite it or remove it."
-            )
+            self._carried.append(f"Batch held at {observation.held}. Rewrite or remove it.")
         else:
             self._carried.append("No batch is running.")
 
