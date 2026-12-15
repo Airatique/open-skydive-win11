@@ -2174,3 +2174,64 @@ async def five_messages_share_two_calls(h):
 
 
 test_five_messages_share_two_calls = scenario(five_messages_share_two_calls, max_calls=2)
+
+
+async def speech_takes_the_slot_of_a_progress_check(h):
+    h.task.send(instruction("Draw"), None)
+    await h.reply(1, "submit_ab")
+    await h.event("acting")
+    h.desktop.show(True, pending=("b",), results=("a done",))
+    await h.model_called(2)
+    h.task.send(instruction("Green"), None)
+    await h.model_called(3)
+
+    h.task.send(instruction("Bigger"), None)
+    await h.model_called(4)
+
+    assert h.model.cancelled == 1
+    assert h.model.max_in_flight == 2
+    assert "Through instruction 3" in json.dumps(h.model.requests[3])
+    superseded = [
+        e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"
+    ]
+    assert [e["call_id"] for e in superseded] == [2]
+    assert h.conversation.states[-1].count("a done") == 1
+
+
+test_speech_takes_the_slot_of_a_progress_check = scenario(
+    speech_takes_the_slot_of_a_progress_check, max_calls=2
+)
+
+
+async def speech_takes_the_slot_of_a_reconcile(h):
+    for count, (_, text) in enumerate(SPEECH[:2], 1):
+        h.task.send(instruction(text), None)
+        await h.model_called(count)
+    h.model.waiting[0].set_result(json.dumps(drawing(1)))
+    other = drawing(2)
+    for entry in [*other["plan"], *other["actions"]]:
+        entry["id"] = f"other_{entry['id']}"
+    for action in other["actions"]:
+        action["plan_item_id"] = f"other_{action['plan_item_id']}"
+    h.model.waiting[1].set_result(json.dumps(other))
+    await h.model_called(3)
+    assert "Reconcile" in json.dumps(h.model.requests[2])
+    h.task.send(instruction(SPEECH[2][1]), None)
+    await h.model_called(4)
+
+    h.task.send(instruction(SPEECH[3][1]), None)
+    await h.model_called(5)
+
+    state = json.dumps(h.model.requests[4])
+    assert h.model.cancelled == 1
+    assert "Reconcile" in state
+    assert "Through instruction 4" in state
+    superseded = [
+        e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"
+    ]
+    assert [e["call_id"] for e in superseded] == [3]
+
+
+test_speech_takes_the_slot_of_a_reconcile = scenario(
+    speech_takes_the_slot_of_a_reconcile, max_calls=2
+)
