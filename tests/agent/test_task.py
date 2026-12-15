@@ -2191,7 +2191,9 @@ async def speech_takes_the_slot_of_a_progress_check(h):
     assert h.model.cancelled == 1
     assert h.model.max_in_flight == 2
     assert "Through instruction 3" in json.dumps(h.model.requests[3])
-    superseded = [e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"]
+    superseded = [
+        e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"
+    ]
     assert [e["call_id"] for e in superseded] == [2]
     assert h.conversation.states[-1].count("a done") == 1
 
@@ -2224,9 +2226,12 @@ async def speech_takes_the_slot_of_a_reconcile(h):
     assert h.model.cancelled == 1
     assert "Reconcile" in state
     assert "Through instruction 4" in state
-    superseded = [e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"]
+    superseded = [
+        e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"
+    ]
     assert [e["call_id"] for e in superseded] == [3]
 
 
-test_speech_takes_the_slot_of_a_reconcile = scenario(speech_takes_the_slot_of_a_reconcile, max_calls=2)
-
+test_speech_takes_the_slot_of_a_reconcile = scenario(
+    speech_takes_the_slot_of_a_reconcile, max_calls=2
+)

@@ -6,7 +6,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -16,7 +16,7 @@ from open_skydive.agent.calls import SUPERSEDED_NOTE, Call, CallOutput, check_to
 from open_skydive.agent.conversation import Instruction
 from open_skydive.agent.event import PhaseFilter, PointerNotices, TaskEvent
 from open_skydive.agent.model import ModelError, Purpose, Verdict
-from open_skydive.agent.plan import Conflict, Plan, Resolution, Snapshot
+from open_skydive.agent.plan import Conflict, Plan, Resolution
 from open_skydive.agent.reply import (
     Ask,
     Continue,
@@ -361,8 +361,7 @@ class Task:
             self._instructions.append(message.instruction)
             self._add_message(message)
             self._unheard = True
-        if self._unheard and self._slots_full():
-            self._supersede(check_to_supersede(self._calls.values()))
+        self._make_room_for_speech()
         if not self._instructions or self._slots_full():
             return
         conflicts = []
@@ -372,6 +371,10 @@ class Task:
             await self._launch(observation, conflicts or None)
         elif self._question is None and self._needs_check(observation):
             await self._launch(observation)
+
+    def _make_room_for_speech(self) -> None:
+        if self._unheard and self._slots_full():
+            self._supersede(check_to_supersede(self._calls.values()))
 
     def _slots_full(self) -> bool:
         return sum(not call.superseded for call in self._calls.values()) >= self._max_calls
