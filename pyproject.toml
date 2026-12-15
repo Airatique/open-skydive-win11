@@ -25,6 +25,9 @@ dependencies = [
     "parakeet-mlx>=0.8.1",
 ]
 
+[project.optional-dependencies]
+gigaam = ["sherpa-onnx>=2.0.4,<3"]
+
 [project.scripts]
 open-skydive = "open_skydive.app:main"
 

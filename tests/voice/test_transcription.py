@@ -2,6 +2,7 @@ import queue
 import threading
 from collections import deque
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
@@ -454,14 +455,19 @@ class FakeModel:
         self.entered.clear()
 
     def release(self):
+        assert self.gate is not None
         self.gate.set()
 
 
 @pytest.fixture(autouse=True)
 def fake_model(monkeypatch):
     FakeModel.instances = []
-    monkeypatch.setattr(transcription, "from_pretrained", FakeModel)
-    monkeypatch.setattr(transcription, "get_logmel", lambda audio, config: np.array(audio))
+    modules = {
+        "parakeet_mlx": SimpleNamespace(from_pretrained=FakeModel),
+        "mlx.core": SimpleNamespace(array=np.array),
+        "parakeet_mlx.audio": SimpleNamespace(get_logmel=lambda audio, config: audio),
+    }
+    monkeypatch.setattr(transcription, "import_module", modules.__getitem__)
     return FakeModel
 
 
@@ -507,7 +513,7 @@ def test_a_model_that_fails_to_load_fails_the_constructor(monkeypatch):
     def broken(model_id):
         raise OSError(f"no such model {model_id}")
 
-    monkeypatch.setattr(transcription, "from_pretrained", broken)
+    monkeypatch.setattr(transcription.import_module("parakeet_mlx"), "from_pretrained", broken)
 
     with pytest.raises(OSError, match="no such model"):
         Transcriber(MODEL_ID)

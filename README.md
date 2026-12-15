@@ -5,7 +5,7 @@ Voice control for your Mac, no $200 subscription required.
 An open-source alternative to OpenAI Skydive. Bring your own model.
 
 Tap the right Option key to make OpenSkydive start listening:
-1. Parakeet turns your speech into text on your Mac. 
+1. A local speech model turns your speech into text on your Mac.
 2. An LLM-powered agent turns your words into a plan. You can use any OpenAI-compatible Responses API endpoint.
 3. [Dexter-1 0.8B](https://github.com/Steelman-Labs/dexter) VLA executes the mouse actions.
 
@@ -77,8 +77,25 @@ The default `DEXTER_SERVER_URL` in `.env.example` points to this server. The MLX
 - `DEXTER_IDLE_REPLAYS` allows three retries when Dexter reports completion without a press or scroll. 
 - `MODEL_RETRIES` is how many times a failed model request is sent again.
 - `MAX_MODEL_CALLS` is how many model requests can run at once. The default is 2.
-- `SPEECH_MODEL` is the Hugging Face id of the Parakeet speech model. The default, `mlx-community/parakeet-tdt-0.6b-v2`, hears English. 
+- `SPEECH_MODEL` selects a Parakeet Hugging Face ID or a local GigaAM directory. The default, `mlx-community/parakeet-tdt-0.6b-v2`, hears English.
 - `LISTEN_SHORTCUT` is the key that turns listening on and off. The default is `alt_r`, the right Option key.
+
+### Russian voice commands with Sber GigaAM
+
+For Russian recognition with punctuation, download the [sherpa-onnx export](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) of [GigaAM v3](https://github.com/salute-developers/GigaAM) once:
+
+```sh
+name=sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16
+mkdir -p "$HOME/Models"
+curl -fL "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$name.tar.bz2" -o "$name.tar.bz2"
+tar -xjf "$name.tar.bz2" -C "$HOME/Models"
+echo "SPEECH_MODEL=gigaam:$HOME/Models/$name"
+```
+
+Replace the existing `SPEECH_MODEL` line in `.env` with the printed line.
+The directory must contain `model.int8.onnx` and `tokens.txt`.
+Start with `uv run --extra gigaam open-skydive` and try “Открой календарь”.
+Recognition runs locally on CPU. The agent still uses your configured Responses endpoint.
 
 ## Development
 
