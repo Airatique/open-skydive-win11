@@ -2174,3 +2174,29 @@ async def five_messages_share_two_calls(h):
 
 
 test_five_messages_share_two_calls = scenario(five_messages_share_two_calls, max_calls=2)
+
+
+async def speech_takes_the_slot_of_a_progress_check(h):
+    h.task.send(instruction("Draw"), None)
+    await h.reply(1, "submit_ab")
+    await h.event("acting")
+    h.desktop.show(True, pending=("b",), results=("a done",))
+    await h.model_called(2)
+    h.task.send(instruction("Green"), None)
+    await h.model_called(3)
+
+    h.task.send(instruction("Bigger"), None)
+    await h.model_called(4)
+
+    assert h.model.cancelled == 1
+    assert h.model.max_in_flight == 2
+    assert "Through instruction 3" in json.dumps(h.model.requests[3])
+    superseded = [e for e in recorded(h) if e["kind"] == "proposal" and e["decision"] == "superseded"]
+    assert [e["call_id"] for e in superseded] == [2]
+    assert h.conversation.states[-1].count("a done") == 1
+
+
+test_speech_takes_the_slot_of_a_progress_check = scenario(
+    speech_takes_the_slot_of_a_progress_check, max_calls=2
+)
+
