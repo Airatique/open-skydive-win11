@@ -2203,6 +2203,30 @@ test_speech_takes_the_slot_of_a_progress_check = scenario(
 )
 
 
+async def late_edit_follows_a_batch_no_open_request_saw_end(h):
+    h.task.send(instruction("Draw a diagram"), None)
+    await h.reply(1, "submit_a")
+    await h.until(lambda: h.desktop.applied(), "apply")
+    h.desktop.show(True, pending=("a",))
+    h.task.send(instruction("Then add b"), None)
+    await h.model_called(2)
+    h.task.send(instruction("And c"), None)
+    await h.model_called(3)
+    h.desktop.show(False, results=("a: done",))
+    await asyncio.sleep(0.05)
+    assert len(h.model.requests) == 3
+
+    h.model.release(text_of("edit_b"))
+    await h.until(lambda: ("append_actions", ["b"]) in h.desktop.calls, "the edit")
+
+    assert all(e["kind"] != "reply_refused" for e in recorded(h))
+
+
+test_a_late_edit_follows_a_batch_no_open_request_saw_end = scenario(
+    late_edit_follows_a_batch_no_open_request_saw_end, max_calls=2
+)
+
+
 async def speech_takes_the_slot_of_a_reconcile(h):
     for count, (_, text) in enumerate(SPEECH[:2], 1):
         h.task.send(instruction(text), None)

@@ -749,8 +749,11 @@ class Task:
             if problem:
                 raise ActionRefused(problem)
             if isinstance(reply, Edit) and not current.running and current.held is None:
-                raise ActionRefused("The batch ended. Verify the current screen.")
-            reply = await self._call(self._apply_unless_stopped, reply, call.observation)
+                if not self._may_follow_ended_batch():
+                    raise ActionRefused("The batch ended. Verify the current screen.")
+                await self._call(self._send_streamed, reply.set_, call.observation, False)
+            else:
+                reply = await self._call(self._apply_unless_stopped, reply, call.observation)
             self._record.event(
                 EventKind.ACTIONS_APPLIED,
                 **call.fields,
@@ -760,6 +763,12 @@ class Task:
             self._refresh = True
         self._emit(TaskEvent("acting", f"Sent {len(proposed_actions(reply))} steps."))
         return reply
+
+    def _may_follow_ended_batch(self) -> bool:
+        seen = any(
+            not c.observation.running and not c.observation.held for c in self._calls.values()
+        )
+        return bool(self._plan.sent) and not seen
 
     @staticmethod
     def _read_screen(observation: Observation) -> _Screen:
