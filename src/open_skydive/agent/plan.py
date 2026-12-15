@@ -89,6 +89,9 @@ class Plan:
             if items[action.plan_item_id].done:
                 raise ReplyError("An action cannot target a verified outcome.")
 
+    def unresolved(self, conflicts: list[Conflict]) -> list[Conflict]:
+        return [c for c in conflicts if self.resolve(c.reply, c.base, c.seq) != Resolution.COVERED]
+
     def resolve(self, reply: Reply, base: Snapshot, seq: int) -> Resolution:
         self.validate(reply, base, seq)
         if self.revision == base.revision:

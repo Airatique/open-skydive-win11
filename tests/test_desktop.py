@@ -80,9 +80,6 @@ QUIET_WAIT_S = 0.2
 TIMINGS = Timings(
     snapshot_interval_ms=300,
     pause_snapshot_ms=90,
-    correction_pause_ms=150,
-    complete_pause_ms=200,
-    uncertain_pause_ms=400,
     end_pause_ms=700,
     observe_wait_ms=50,
 )
@@ -828,6 +825,7 @@ class Confirming:
             Conversation(load_prompt(), reply_schema()),
             TIMINGS,
             record,
+            max_calls=2,
             restore_focus=lambda: self.focus_calls.append(rig.typed()),
         )
         self.events = []

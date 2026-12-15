@@ -121,7 +121,7 @@ class App(QObject):
         self._transcriber = transcriber
         self._make_task = make_task
         self._caption = caption
-        self._endpoint = Endpoint(settings.timings)
+        self._endpoint = Endpoint()
         self._tray = tray
         self._preferences = preferences
         self._make_conversation = make_conversation
@@ -159,7 +159,6 @@ class App(QObject):
         panel.set_show_speech(self._read_show_speech())
         microphone.speech_started.connect(self._begin_utterance)
         microphone.snapshot.connect(self._listen)
-        microphone.silence.connect(self._take_pause)
         microphone.finished.connect(self._finish_utterance)
         microphone.error.connect(self._show_microphone_error)
         transcriber.updated.connect(self._take_update)
@@ -620,7 +619,6 @@ class App(QObject):
         self._endpoint.begin(
             utterance_id,
             permission_open=heard.permission_open or heard.question_id is not None,
-            active=run is not None and run.instructed,
         )
         self._show_voice()
         self._show_work()
@@ -629,13 +627,6 @@ class App(QObject):
     def _listen(self, utterance_id: int, pcm: bytes) -> None:
         if utterance_id in self._heard:
             self._transcriber.listen(utterance_id, pcm)
-
-    @Slot(int, int, int)
-    def _take_pause(self, utterance_id: int, silence_ms: int, speech_end_ms: int) -> None:
-        heard = self._heard.get(utterance_id)
-        if heard is not None:
-            pause = self._endpoint.pause(utterance_id, silence_ms, speech_end_ms=speech_end_ms)
-            self._deliver(heard, pause)
 
     @Slot(int, bytes)
     def _finish_utterance(self, utterance_id: int, pcm: bytes) -> None:
@@ -775,6 +766,7 @@ def main() -> None:
             app.conversation,
             settings.timings,
             record,
+            max_calls=settings.max_model_calls,
             restore_focus=lambda: app.restore_focus_from_task(),
         )
 

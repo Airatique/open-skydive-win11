@@ -28,9 +28,6 @@ SAMPLE_FORMAT = QAudioFormat.SampleFormat
 TIMINGS = Timings(
     snapshot_interval_ms=300,
     pause_snapshot_ms=90,
-    correction_pause_ms=150,
-    complete_pause_ms=200,
-    uncertain_pause_ms=400,
     end_pause_ms=700,
     observe_wait_ms=50,
 )

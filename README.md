@@ -76,6 +76,7 @@ The default `DEXTER_SERVER_URL` in `.env.example` points to this server. The MLX
 - `DEXTER_POINTER_RETRIES` allows four retries after a timeout with no press or scroll.
 - `DEXTER_IDLE_REPLAYS` allows three retries when Dexter reports completion without a press or scroll. 
 - `MODEL_RETRIES` is how many times a failed model request is sent again.
+- `MAX_MODEL_CALLS` is how many model requests can run at once. The default is 2.
 - `SPEECH_MODEL` is the Hugging Face id of the Parakeet speech model. The default, `mlx-community/parakeet-tdt-0.6b-v2`, hears English. 
 - `LISTEN_SHORTCUT` is the key that turns listening on and off. The default is `alt_r`, the right Option key.
 

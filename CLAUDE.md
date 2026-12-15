@@ -6,9 +6,9 @@ OpenSkydive controls a Mac by voice or typed instructions. The user can correct 
 
 Paths below start at `src/open_skydive/`.
 
-1. `voice/` detects speech boundaries and transcribes speech locally with Parakeet. An instruction can reach the task before the user finishes speaking.
+1. `voice/` transcribes speech locally with Parakeet. It sends a finished sentence once Parakeet's stable words end it with a period, question mark or exclamation mark. The rest goes out when the user stops speaking. An instruction can reach the task before the user finishes speaking.
 2. `app.py` owns the active task and the conversation. Keep the panel, tray and AppKit calls on the main thread. The app runs the task on a separate thread with its own asyncio loop. It sends instructions through the task inbox and receives task events through Qt signals.
-3. `agent/task.py` starts a model request for each accepted instruction without waiting for earlier replies. Each request carries an instruction sequence number, a plan snapshot and a desktop observation. The sequence number identifies how much user input the request saw.
+3. `agent/task.py` starts one model request for all the instructions that arrived since the last request. It does not wait for earlier replies, but no more than `MAX_MODEL_CALLS` requests run at once. Instructions that arrive while the limit is full join the next request. Each request carries an instruction sequence number, a plan snapshot and a desktop observation. The sequence number identifies how much user input the request saw.
 4. `Task._play` observes the desktop and schedules new work before processing one queued model output. Keep decisions about the plan here. Model callbacks queue output. A separate watcher reports step changes to the panel.
 5. `desktop.py` converts accepted actions into Dexter batches and edits. Dexter plays the batch while the task continues to observe the screen and process input. Progress and batch completion can trigger another model request.
 

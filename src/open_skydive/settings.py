@@ -19,13 +19,7 @@ from pydantic_settings.exceptions import SettingsError as EnvironmentReadError
 from open_skydive.agent.model import RESERVED_MODEL_PARAMS
 
 OPENAI_SCHEMES = ("http", "https")
-RISING_PAUSES = (
-    "pause_snapshot_ms",
-    "correction_pause_ms",
-    "complete_pause_ms",
-    "uncertain_pause_ms",
-    "end_pause_ms",
-)
+RISING_PAUSES = ("pause_snapshot_ms", "end_pause_ms")
 
 
 class SettingsError(ValueError):
@@ -36,9 +30,6 @@ class SettingsError(ValueError):
 class Timings:
     snapshot_interval_ms: int
     pause_snapshot_ms: int
-    correction_pause_ms: int
-    complete_pause_ms: int
-    uncertain_pause_ms: int
     end_pause_ms: int
     observe_wait_ms: int
 
@@ -57,6 +48,7 @@ class Settings(BaseSettings):
     compact_tokens: PositiveInt = 150_000
     keep_turns: PositiveInt = 4
     model_retries: NonNegativeInt = 2
+    max_model_calls: PositiveInt = 2
     openai_model: str
     openai_model_params: dict[str, Any] = {}
     dexter_server_url: str = "ws://127.0.0.1:8765/ws"
@@ -69,9 +61,6 @@ class Settings(BaseSettings):
     listen_shortcut: str = "alt_r"
     snapshot_interval_ms: PositiveInt = 300
     pause_snapshot_ms: PositiveInt = 90
-    correction_pause_ms: PositiveInt = 150
-    complete_pause_ms: PositiveInt = 200
-    uncertain_pause_ms: PositiveInt = 400
     end_pause_ms: PositiveInt = 700
     observe_wait_ms: PositiveInt = 50
     sessions_dir: Path = Path("tmp/sessions")
@@ -82,9 +71,6 @@ class Settings(BaseSettings):
         return Timings(
             snapshot_interval_ms=self.snapshot_interval_ms,
             pause_snapshot_ms=self.pause_snapshot_ms,
-            correction_pause_ms=self.correction_pause_ms,
-            complete_pause_ms=self.complete_pause_ms,
-            uncertain_pause_ms=self.uncertain_pause_ms,
             end_pause_ms=self.end_pause_ms,
             observe_wait_ms=self.observe_wait_ms,
         )

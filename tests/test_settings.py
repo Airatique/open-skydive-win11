@@ -13,6 +13,7 @@ OPTIONAL_ENV_NAMES = (
     "COMPACT_TOKENS",
     "KEEP_TURNS",
     "MODEL_RETRIES",
+    "MAX_MODEL_CALLS",
     "DEXTER_SERVER_URL",
     "DEXTER_POINTER_TIMEOUT_S",
     "DEXTER_IDLE_TIMEOUT_S",
@@ -23,9 +24,6 @@ OPTIONAL_ENV_NAMES = (
     "LISTEN_SHORTCUT",
     "SNAPSHOT_INTERVAL_MS",
     "PAUSE_SNAPSHOT_MS",
-    "CORRECTION_PAUSE_MS",
-    "COMPLETE_PAUSE_MS",
-    "UNCERTAIN_PAUSE_MS",
     "END_PAUSE_MS",
     "OBSERVE_WAIT_MS",
     "SESSIONS_DIR",
@@ -35,9 +33,6 @@ ENV_EXAMPLE = Path(__file__).parents[1] / ".env.example"
 TIMING_ENV = {
     "SNAPSHOT_INTERVAL_MS": "300",
     "PAUSE_SNAPSHOT_MS": "90",
-    "CORRECTION_PAUSE_MS": "150",
-    "COMPLETE_PAUSE_MS": "200",
-    "UNCERTAIN_PAUSE_MS": "400",
     "END_PAUSE_MS": "700",
     "OBSERVE_WAIT_MS": "50",
 }
@@ -104,15 +99,23 @@ def test_a_negative_retry_count_is_rejected(valid_env: pytest.MonkeyPatch):
         Settings.load()
 
 
+def test_model_calls_default_to_two(valid_env: pytest.MonkeyPatch):
+    assert Settings.load().max_model_calls == 2
+
+
+def test_zero_model_calls_are_rejected(valid_env: pytest.MonkeyPatch):
+    valid_env.setenv("MAX_MODEL_CALLS", "0")
+
+    with pytest.raises(SettingsError, match="max_model_calls"):
+        Settings.load()
+
+
 def test_timings_carry_every_timing_value(valid_env: pytest.MonkeyPatch):
     timings = Settings.load().timings
 
     assert timings == Timings(
         snapshot_interval_ms=300,
         pause_snapshot_ms=90,
-        correction_pause_ms=150,
-        complete_pause_ms=200,
-        uncertain_pause_ms=400,
         end_pause_ms=700,
         observe_wait_ms=50,
     )
@@ -126,7 +129,7 @@ def test_a_zero_timing_is_rejected(valid_env: pytest.MonkeyPatch):
 
 
 def test_pauses_out_of_order_are_rejected(valid_env: pytest.MonkeyPatch):
-    valid_env.setenv("COMPLETE_PAUSE_MS", "100")
+    valid_env.setenv("PAUSE_SNAPSHOT_MS", "800")
 
     with pytest.raises(SettingsError, match="must rise in this order"):
         Settings.load()

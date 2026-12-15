@@ -103,7 +103,6 @@ def count_frames(milliseconds: int) -> int:
 class SegmentKind(Enum):
     STARTED = "started"
     SNAPSHOT = "snapshot"
-    SILENCE = "silence"
     FINISHED = "finished"
 
 
@@ -112,8 +111,6 @@ class SegmentEvent:
     kind: SegmentKind
     utterance_id: int
     pcm: bytes = b""
-    silence_ms: int = 0
-    speech_end_ms: int = 0
 
 
 class UtteranceSegmenter:
@@ -170,8 +167,6 @@ class UtteranceSegmenter:
     def _take_speech(self) -> list[SegmentEvent]:
         events = []
         was_started = self._is_started()
-        if was_started and self._silent_run > 0:
-            events.append(self._silence_event(0))
         self._speech_frames += 1
         self._silent_run = 0
         self._speech_since_snapshot = True
@@ -184,10 +179,12 @@ class UtteranceSegmenter:
     def _take_silence(self) -> list[SegmentEvent]:
         self._silent_run += 1
         events = []
-        if self._is_started():
-            events.append(self._silence_event(self._silent_run * FRAME_MS))
-            if self._silent_run == self._pause_snapshot_frames and self._speech_since_snapshot:
-                events.append(self._snapshot())
+        if (
+            self._is_started()
+            and self._silent_run == self._pause_snapshot_frames
+            and self._speech_since_snapshot
+        ):
+            events.append(self._snapshot())
         if self._silent_run >= self._end_pause_frames:
             events.extend(self._finish())
         return events
@@ -203,10 +200,6 @@ class UtteranceSegmenter:
         self._frames_since_snapshot = 0
         self._speech_since_snapshot = False
         return self._event(SegmentKind.SNAPSHOT, pcm=b"".join(self._frames))
-
-    def _silence_event(self, silence_ms: int) -> SegmentEvent:
-        speech_end_ms = len(self._frames) * FRAME_MS - silence_ms
-        return SegmentEvent(SegmentKind.SILENCE, self._utterance_id, b"", silence_ms, speech_end_ms)
 
     def _is_started(self) -> bool:
         return self._speech_frames >= MIN_SPEECH_FRAMES
@@ -226,7 +219,6 @@ class _Capture:
 class Microphone(QObject):
     speech_started = Signal(int)
     snapshot = Signal(int, bytes)
-    silence = Signal(int, int, int)
     finished = Signal(int, bytes)
     error = Signal(str)
 
@@ -312,8 +304,6 @@ class Microphone(QObject):
                 self.speech_started.emit(event.utterance_id)
             case SegmentKind.SNAPSHOT:
                 self.snapshot.emit(event.utterance_id, event.pcm)
-            case SegmentKind.SILENCE:
-                self.silence.emit(event.utterance_id, event.silence_ms, event.speech_end_ms)
             case SegmentKind.FINISHED:
                 self.finished.emit(event.utterance_id, event.pcm)
 

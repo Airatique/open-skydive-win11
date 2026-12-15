@@ -53,9 +53,6 @@ WORD_S = 0.3
 TIMINGS = Timings(
     snapshot_interval_ms=300,
     pause_snapshot_ms=90,
-    correction_pause_ms=150,
-    complete_pause_ms=200,
-    uncertain_pause_ms=400,
     end_pause_ms=700,
     observe_wait_ms=5,
 )
@@ -1722,9 +1719,6 @@ def build_stack(qtbot, monkeypatch, tmp_path):
             listen_shortcut="alt_r",
             snapshot_interval_ms=300,
             pause_snapshot_ms=90,
-            correction_pause_ms=150,
-            complete_pause_ms=200,
-            uncertain_pause_ms=400,
             end_pause_ms=700,
             observe_wait_ms=5,
             sessions_dir=tmp_path / "sessions",
@@ -1743,6 +1737,7 @@ def build_stack(qtbot, monkeypatch, tmp_path):
                 app.conversation,
                 settings.timings,
                 record,
+                max_calls=settings.max_model_calls,
                 restore_focus=app.restore_focus_from_task,
             )
 

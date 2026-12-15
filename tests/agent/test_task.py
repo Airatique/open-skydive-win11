@@ -25,9 +25,6 @@ OBSERVE_WAIT_MS = 1
 TIMINGS = Timings(
     snapshot_interval_ms=300,
     pause_snapshot_ms=90,
-    correction_pause_ms=150,
-    complete_pause_ms=200,
-    uncertain_pause_ms=400,
     end_pause_ms=700,
     observe_wait_ms=OBSERVE_WAIT_MS,
 )
@@ -341,7 +338,7 @@ class ScriptedModel:
 
 
 class Harness:
-    def __init__(self, record, desktop=None, conversation=None, real=False):
+    def __init__(self, record, desktop=None, conversation=None, real=False, max_calls=99):
         self.desktop = FakeDesktop() if desktop is None else desktop
         self.model = ScriptedModel()
         self.conversation = FakeConversation() if conversation is None else conversation
@@ -349,7 +346,9 @@ class Harness:
             self.conversation = Conversation(load_prompt(), reply_schema())
         self.model.log = getattr(self.desktop, "calls", [])
         self.record = record
-        self.task = task_module.Task(self.desktop, self.model, self.conversation, TIMINGS, record)
+        self.task = task_module.Task(
+            self.desktop, self.model, self.conversation, TIMINGS, record, max_calls=max_calls
+        )
         self.events = []
         self.phases = []
         self.consumer = None
@@ -773,7 +772,9 @@ async def test_a_failed_release_is_reported_before_the_stop_event(h):
 
 def test_stop_before_the_task_runs_yields_one_stop_event(task_record):
     desktop = FakeDesktop()
-    task = task_module.Task(desktop, ScriptedModel(), FakeConversation(), TIMINGS, task_record)
+    task = task_module.Task(
+        desktop, ScriptedModel(), FakeConversation(), TIMINGS, task_record, max_calls=2
+    )
     task.stop()
     events = []
 
@@ -2096,3 +2097,22 @@ async def test_a_late_edit_cannot_start_a_new_batch_or_finish_from_a_playing_scr
     await h.finished()
     assert h.desktop.applied() == [reply_of("submit_ab")]
     assert len([e for e in h.events if e.kind == "finish"]) == 1
+
+
+async def five_messages_share_two_calls(h):
+    for text in ("one", "two", "three", "four", "five"):
+        h.task.send(instruction(text), None)
+        await asyncio.sleep(0.02)
+    await h.model_called(2)
+    await asyncio.sleep(0.05)
+
+    assert len(h.model.requests) == 2
+    h.model.release(text_of("continue"))
+    await h.model_called(3)
+
+    assert "Through instruction 5" in json.dumps(h.model.requests[2])
+    assert h.model.max_in_flight == 2
+    assert h.model.cancelled == 0
+
+
+test_five_messages_share_two_calls = scenario(five_messages_share_two_calls, max_calls=2)

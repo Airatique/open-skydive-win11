@@ -22,7 +22,6 @@ class Instruction:
     instruction_id: str
     text: str
     audio: AudioRange | None
-    corrects: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,7 +41,7 @@ class Conversation:
         self._compact_tokens = compact_tokens
         self._keep_turns = keep_turns
         self._turns: list[Turn] = []
-        self._instruction_texts: dict[str, str] = {}
+        self._instruction_ids: set[str] = set()
         self._version = 0
         self._lock = threading.RLock()
 
@@ -53,25 +52,18 @@ class Conversation:
     def add_instruction(self, instruction: Instruction, seq: int | None = None) -> None:
         with self._lock:
             self._require_new(instruction)
-            if instruction.corrects is None:
-                self.add_user(instruction.text, None)
-            else:
-                self._add_correction(instruction)
+            self.add_user(instruction.text, None)
             self._number_instruction(seq)
-            self._instruction_texts[instruction.instruction_id] = instruction.text
+            self._instruction_ids.add(instruction.instruction_id)
 
     def add_answer(
         self, instruction: Instruction, question_id: str, seq: int | None = None
     ) -> None:
         with self._lock:
             self._require_new(instruction)
-            if instruction.corrects is not None:
-                raise ValueError(
-                    f"the revision {instruction.instruction_id} cannot answer a question"
-                )
             self.add_user(instruction.text, question_id)
             self._number_instruction(seq)
-            self._instruction_texts[instruction.instruction_id] = instruction.text
+            self._instruction_ids.add(instruction.instruction_id)
 
     def _number_instruction(self, seq: int | None) -> None:
         if seq is not None:
@@ -79,23 +71,9 @@ class Conversation:
             self._turns[-1] = Turn("user", f"Instruction {seq}: {turn.text}")
 
     def _require_new(self, instruction: Instruction) -> None:
-        if instruction.instruction_id in self._instruction_texts:
+        if instruction.instruction_id in self._instruction_ids:
             raise ValueError(f"instruction {instruction.instruction_id} was already added")
         require_text(instruction.text, "text")
-
-    def _add_correction(self, instruction: Instruction) -> None:
-        if instruction.corrects not in self._instruction_texts:
-            raise ValueError(f"instruction {instruction.corrects} was never added")
-        old_text = self._instruction_texts[instruction.corrects]
-        self._instruction_texts[instruction.corrects] = instruction.text
-        self._turns.append(
-            Turn(
-                "user",
-                "Correction of a misheard instruction: "
-                f'I said "{instruction.text}", not "{old_text}".',
-            )
-        )
-        self._version += 1
 
     def add_user(self, text: str, question_id: str | None) -> None:
         with self._lock:

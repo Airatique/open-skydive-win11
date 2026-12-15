@@ -61,7 +61,6 @@ class Route(StrEnum):
     SPOKEN_VERDICT = "spoken_verdict"
     ANSWER = "answer"
     INSTRUCTION = "instruction"
-    CORRECTION = "correction"
 
 
 @dataclass(frozen=True)
@@ -148,6 +147,7 @@ class Task:
         timings: Timings,
         record: TaskRecord,
         *,
+        max_calls: int,
         restore_focus: Callable[[], None] | None = None,
     ) -> None:
         self._desktop = desktop
@@ -155,6 +155,8 @@ class Task:
         self._observed: dict | None = None
         self._restore_focus = restore_focus
         self._observe_wait_s = timings.observe_wait_ms / MS_PER_S
+        self._max_calls = max_calls
+        self._unheard = False
         self._confirm: _Confirm | None = None
         self._verdicts: list[tuple[Verdict, _Confirm]] = []
         self._readings: dict[asyncio.Task[VerdictReading], tuple[_Message, _Confirm]] = {}
@@ -341,9 +343,12 @@ class Task:
 
     async def _wait_for_event(self) -> None:
         self._inbox_signal.clear()
-        if self._input_pending() or not self._output.empty() or self._owes_turn:
+        if self._input_pending() or not self._output.empty() or self._refresh:
             return
-        if self._refresh or self._can_reconcile() or any(f.done() for f in self._readings):
+        free = len(self._calls) < self._max_calls
+        if free and (self._owes_turn or self._unheard or self._can_reconcile()):
+            return
+        if any(f.done() for f in self._readings):
             return
         self._show_phase()
         if self._running:
@@ -389,19 +394,15 @@ class Task:
         for message in pending:
             self._instructions.append(message.instruction)
             self._add_message(message)
-            await self._launch(observation)
-        if not self._instructions:
+            self._unheard = True
+        if not self._instructions or len(self._calls) >= self._max_calls:
             return
+        conflicts = []
         if self._can_reconcile():
-            conflicts, self._conflicts = self._conflicts, []
-            remaining = [
-                c
-                for c in conflicts
-                if self._plan.resolve(c.reply, c.base, c.seq) != Resolution.COVERED
-            ]
-            if remaining:
-                await self._launch(observation, remaining)
-        elif self._question is None and not pending and self._needs_check(observation):
+            conflicts, self._conflicts = self._plan.unresolved(self._conflicts), []
+        if conflicts or self._unheard:
+            await self._launch(observation, conflicts or None)
+        elif self._question is None and self._needs_check(observation):
             await self._launch(observation)
 
     def _needs_check(self, observation: Observation) -> bool:
@@ -419,6 +420,7 @@ class Task:
         screen = await self._call(self._read_screen, observation)
         self._counter += 1
         seq = len(self._instructions)
+        self._unheard = False
         carried = [line for line in self._carried if line not in report_lines(observation)]
         state = "\n".join(
             [screen.state, *carried, f"Through instruction {seq}", self._plan.describe()]
@@ -663,7 +665,10 @@ class Task:
             self._compression = None
 
     def _send_streamed(
-        self, actions: list[DesktopAction], observation: Observation, first: bool  # noqa: FBT001
+        self,
+        actions: list[DesktopAction],
+        observation: Observation,
+        first: bool,  # noqa: FBT001
     ) -> None:
         with self._desktop_lock:
             if self._stopped.is_set():
@@ -833,13 +838,11 @@ class Task:
 
     def _add_message(self, message: _Message) -> None:
         instruction = message.instruction
-        if self._question is not None and instruction.corrects is None:
+        if self._question is not None:
             self._record_route(message, Route.ANSWER)
             self._answer_question(instruction, self._question)
             return
-        self._record_route(
-            message, Route.INSTRUCTION if instruction.corrects is None else Route.CORRECTION
-        )
+        self._record_route(message, Route.INSTRUCTION)
         self._conversation.add_instruction(instruction, len(self._instructions))
 
     def _answer_question(self, instruction: Instruction, question_id: str) -> None:
