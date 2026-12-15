@@ -1926,9 +1926,9 @@ def test_five_concurrent_replies_reach_one_drawing(task_record, order):
         h = Harness(task_record, real=True)
         h.start()
         try:
-            for _, text in SPEECH:
+            for count, (_, text) in enumerate(SPEECH, 1):
                 h.task.send(instruction(text), None)
-            await h.model_called(5)
+                await h.model_called(count)
             assert h.model.in_flight == 5
             for index in order:
                 h.model.waiting[index].set_result(json.dumps(drawing(index + 1)))

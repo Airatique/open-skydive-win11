@@ -1,41 +1,88 @@
 # OpenSkydive
 
-OpenSkydive controls a Mac by voice or typed instructions. The user can correct a task while the model is planning and Dexter is already moving the mouse. Model requests can overlap. One task loop decides which actions reach Dexter.
+OpenSkydive is an open-source alternative to OpenAI Skydive for the Mac. You choose the language model and can run Dexter yourself. The goal is to let you work with a computer by talking through a task as you watch it happen.
 
-## How concurrent execution works
+You often know enough to start before you know how you want the result to look. Seeing the first few actions helps you decide what to say next. If the agent waits for silence, you lose that feedback. If every correction cancels the work in progress, you have to stop talking to get anything done.
+
+## What it feels like
+
+Open a drawing app and tap the right Option key. Here is one possible sequence while you keep talking.
+
+| What you say | What the agent works out | What happens on screen |
+| --- | --- | --- |
+| “I need two boxes.” | It can start with the shapes. | The floating panel shows that the agent is working. |
+| “One green, one red.” | A second request adds colors while the first is still running. | The first drawing actions arrive and Dexter starts dragging. |
+| “The first one should say Alice.” | The agent can add a label to the existing plan. | Dexter keeps drawing the boxes. |
+| “Second one should say Bob.” | The agent prepares the next label. | You see the action list change as steps start and finish. |
+| “Actually, make the left one yellow.” | The agent checks how far the coloring has progressed. | The same two boxes end up yellow and red, labeled Alice and Bob. |
+
+Listening and working have separate indicators because both can happen at once. The optional action list shows what Dexter is doing and what comes next. You can also type into the panel to steer the same task.
+
+## What runs at the same time
+
+OpenSkydive takes the planning loop from Steel Agent and pairs it with Dexter's public Python client. That keeps the app independent of private Steelman packages. The language model decides what needs to happen. Dexter handles the fast interaction with the screen that a gesture like dragging requires.
 
 Paths below start at `src/open_skydive/`.
 
-1. `voice/` transcribes speech locally with Parakeet. It sends a finished sentence once Parakeet's stable words end it with a period, question mark or exclamation mark. The rest goes out when the user stops speaking. An instruction can reach the task before the user finishes speaking.
-2. `app.py` owns the active task and the conversation. Keep the panel, tray and AppKit calls on the main thread. The app runs the task on a separate thread with its own asyncio loop. It sends instructions through the task inbox and receives task events through Qt signals.
-3. `agent/task.py` starts one model request for all the instructions that arrived since the last request. It does not wait for earlier replies, but no more than `MAX_MODEL_CALLS` requests run at once. Instructions that arrive while the limit is full join the next request. Each request carries an instruction sequence number, a plan snapshot and a desktop observation. The sequence number identifies how much user input the request saw.
-4. `Task._play` observes the desktop and schedules new work before processing one queued model output. Keep decisions about the plan here. Model callbacks queue output. A separate watcher reports step changes to the panel.
-5. `desktop.py` converts accepted actions into Dexter batches and edits. Dexter plays the batch while the task continues to observe the screen and process input. Progress and batch completion can trigger another model request.
+### Listening while the agent works
 
-### When replies arrive out of order
+Parakeet transcribes speech locally in `voice/`. Stable punctuation lets the app send a complete sentence while you continue speaking. When you stop speaking, the app sends the remaining text. This gives the model a useful unit of speech without starting a request for every partial transcript.
 
-`agent/plan.py` tracks plan revisions, items and actions. Compare each proposal with the snapshot the model saw. Reply order alone cannot tell you which work to keep.
+In `app.py`, the panel, tray and Mac interface run on the main thread. The active task runs its own asyncio loop on another thread. Instructions enter through an inbox and task events return through Qt signals. The conversation belongs to the app and can outlive a task.
 
-- Accept a valid change to an unaffected item even if another item changed.
-- Skip work that the current plan already covers or a newer instruction superseded.
-- Send unresolved conflicts back to the model with a fresh observation. Only one request to resolve conflicts runs at a time.
-- Ignore outdated control replies such as questions and requests to finish. Finish requires a verified plan and no running, pending or held work or open approval.
+### Planning while earlier requests are still running
 
-### When actions start before the reply ends
+New speech leaves earlier requests and Dexter running. A model request sees the conversation so far, a screenshot, Dexter's progress and a snapshot of the accepted plan. Its instruction sequence number records how much the user had said. Its plan revision records which decisions the agent had already made.
 
-`agent/reply.py` extracts complete actions from a partial `submit` reply. The task can start streaming only on the current plan revision with no running or held batch and no other request already streaming actions.
+`MAX_MODEL_CALLS` limits concurrent planning requests to two by default. If both are busy when you give the labels, the next request can include both labels. The agent keeps the instructions in order without building a queue of separate requests for every sentence.
 
-The task sends only new actions. Each accepted portion updates the plan and the request's snapshot. The final reply must preserve the actions already sent. Never replay them after a stream error.
+### Acting while the model is still replying
 
-For example, the model sends an action to open a folder. The user corrects the destination while the model is still writing the next action. If the correction changes the plan revision, the task withholds the rest of the old stream. It resolves the conflict before using the remaining proposal.
+A batch is a sequence of desktop actions that Dexter can play without waiting for another planning request after every step. The planner can prepare more steps while Dexter plays the current ones.
 
-## Interruptions and shared state
+Even the first batch can start early. In `agent/reply.py`, the parser extracts complete actions from an unfinished `submit` reply. Streaming can start on the current revision when no batch is running or held and no other request is streaming actions.
 
-- Match answers and approval decisions to the open question by its id.
-- Hold keyboard actions while the user types in the panel. Restore focus before releasing the hold.
-- Press Escape twice to stop the task and turn off listening. Stop must release held input and prevent late transcripts from starting another task.
-- The conversation survives task completion. Start a new conversation from the tray while idle to clear history.
-- `session_record.py` groups activity by idle time independently of conversation history. In `tmp/sessions/` by default, trace `events.jsonl` by `instruction_seq`, then `call_id` and action id. Session folders can contain screenshots, audio and typed text. Keep them private.
+The task records each accepted action and sends only the new part of the stream. If a correction changes the plan revision, the task withholds the rest of the old stream. A broken connection cannot undo a drag that already happened.
+
+### Watching while Dexter acts
+
+In `agent/task.py`, `Task._play` reads desktop reports, schedules work and processes one queued model output per pass. Model callbacks queue proposals. Only the task changes the accepted plan and sends actions to Dexter. A separate watcher updates the panel.
+
+Progress can trigger another model check. The task keeps unread results until an accepted decision accounts for them. When a batch ends, final verification can start while an earlier check is still running if a request slot is free.
+
+## How several replies become one drawing
+
+The plan describes outcomes. The batch describes how to reach them. Several requests may each propose drawing two boxes because none saw the others start. Executing every reply would produce extra boxes. Keeping only the newest reply could lose useful work.
+
+In `agent/plan.py`, the task compares each proposal with the plan the model saw. Item and action identifiers tell it which work overlaps. The order in which replies arrive cannot tell it which color you asked for last.
+
+- A late proposal can still add Bob to the right box if only the left box changed.
+- A proposal to draw boxes already accounted for adds no new work.
+- A queued action to color the left box green can be edited before it runs.
+- If coloring has started, the agent checks the screen and plans any correction from the result.
+- If two replies use different identifiers for what might be the same box, the task asks the model to match the proposals against the current plan and screen.
+
+Only one request resolves these conflicts at a time. An old reply cannot restore green just because it arrived last. The agent can also leave the batch alone when the remaining steps still fit what you said.
+
+## How the agent knows it is done
+
+Dexter can report a completed drag even if the drawing app moved the wrong shape. The planner checks the screenshot against each requested outcome. For the drawing, that means checking the number of boxes, both colors and both labels.
+
+A failed pointer action can hold later steps so typing does not land in the wrong place. The task checks that a finish reply still covers the latest instructions and plan revision. Work in progress, queued steps, held work and open approvals prevent completion.
+
+## How you stay in control
+
+A question pauses execution and keeps the queued steps. The agent can wait for you to finish a thought and ask when it needs a decision only you can make. An approval applies to the specific action and question that prompted it. A delayed answer cannot approve a replacement request.
+
+Typing in the panel holds keyboard actions until focus returns. Muting turns off listening while work continues. Pressing Escape twice stops the task, releases held input and turns off listening. Late transcripts cannot restart the task.
+
+After completion or Stop, you can say “Make them bigger” and still refer to the boxes. For long conversations, a background request summarizes older completed exchanges. It replaces only the matching history prefix, preserving corrections that arrived meanwhile. Choose New conversation from the tray while idle to clear that history.
+
+## Finding out what happened
+
+`session_record.py` groups activity by idle time independently of conversation history. In `tmp/sessions/` by default, follow `instruction_seq`, `call_id` and action ids in `events.jsonl` to connect speech, proposals and execution. Recordings can include private screenshots, audio and typed text.
+
+The drawing test in `tests/agent/test_task.py` allows five simultaneous requests to exercise all 120 reply orders. It checks the resulting action queue for one drawing without repeated drags. A live test answers a different question. Can you see useful work start while you are still talking and steer it to the result you wanted?
 
 ## Where Dexter fits
 
