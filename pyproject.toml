@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gigaam = ["sherpa-onnx>=2.0.4,<3"]
+gigaam = ["gigaam[torch]==1.0.0"]
 
 [project.scripts]
 open-skydive = "open_skydive.app:main"
@@ -35,6 +35,7 @@ open-skydive = "open_skydive.app:main"
 packages = ["src/open_skydive"]
 
 [tool.uv.sources]
+gigaam = { git = "https://github.com/salute-developers/GigaAM.git", rev = "323ca6982c2238f9a7dd728e769dce09e1bcb908" }
 dexter-interfaces = { path = "dexter/src/interfaces", editable = true }
 dexter-client = { path = "dexter/src/client", editable = true }
 dexter-adapter-mac = { path = "dexter/src/adapters/mac", editable = true }
