@@ -5,18 +5,14 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import Protocol
 
-import mlx.core as mx
 import numpy as np
-from parakeet_mlx import from_pretrained
-from parakeet_mlx.alignment import AlignedToken
-from parakeet_mlx.audio import get_logmel
 from PySide6.QtCore import QObject, Signal
 
 from open_skydive.voice.microphone import SAMPLE_RATE
 
 INT16_FULL_SCALE = 32768.0
-WORD_START = " "
 OVERLAP_TOLERANCE_S = 0.1
 DUPLICATE_WINDOW_S = 1.0
 MAX_DUPLICATE_WORDS = 5
@@ -69,30 +65,6 @@ class Job:
     final: bool
 
 
-class ParakeetDecoder:
-    def __init__(self, model_id: str) -> None:
-        self._model = from_pretrained(model_id)
-
-    def __call__(self, samples: np.ndarray) -> list[Word]:
-        try:
-            mel = get_logmel(mx.array(samples), self._model.preprocessor_config)
-            result = self._model.generate(mel)[0]
-        except Exception as error:
-            raise TranscriptionError(f"Parakeet inference failed: {error}") from error
-        return words_of([token for sentence in result.sentences for token in sentence.tokens])
-
-
-def words_of(tokens: list[AlignedToken]) -> list[Word]:
-    words: list[Word] = []
-    for token in tokens:
-        if words and not token.text.startswith(WORD_START):
-            last = words[-1]
-            words[-1] = Word(last.text + token.text, last.start_s, token.end)
-        else:
-            words.append(Word(token.text.strip(), token.start, token.end))
-    return [word for word in words if word.text.strip()]
-
-
 class Utterance:
     def __init__(self, utterance_id: int, decode: Callable[[np.ndarray], list[Word]]) -> None:
         self._utterance_id = utterance_id
@@ -102,6 +74,10 @@ class Utterance:
         self._trim_s = 0.0
         self._trim_index = 0
         self._revision = 0
+
+    def advance(self, pcm: bytes, *, final: bool) -> SpeechUpdate:
+        samples = decode_samples(pcm)
+        return self.finish(samples) if final else self.listen(samples)
 
     def listen(self, samples: np.ndarray) -> SpeechUpdate:
         fresh = self._decode_new_words(samples)
@@ -167,21 +143,28 @@ class Utterance:
         )
 
 
+class SpeechStream(Protocol):
+    def advance(self, pcm: bytes, *, final: bool) -> SpeechUpdate: ...
+
+
+type StartUtterance = Callable[[int], SpeechStream]
+
+
 class Transcriber(QObject):
     updated = Signal(object)
     failed = Signal(object)
 
-    def __init__(self, model_id: str) -> None:
+    def __init__(self, load: Callable[[], StartUtterance]) -> None:
         super().__init__()
-        self._model_id = model_id
-        self._loaded: Future[ParakeetDecoder] = Future()
+        self._load = load
+        self._loaded: Future[None] = Future()
         self._condition = threading.Condition()
         self._finals: deque[tuple[int, bytes]] = deque()
         self._snapshots: dict[int, bytes] = {}
         self._finished: set[int] = set()
         self._generation = 0
         self._closed = False
-        self._utterances: dict[int, Utterance] = {}
+        self._utterances: dict[int, SpeechStream] = {}
         self._utterances_generation = 0
         self._worker = threading.Thread(target=self._work, name="transcriber", daemon=True)
         self._worker.start()
@@ -218,13 +201,13 @@ class Transcriber(QObject):
 
     def _work(self) -> None:
         try:
-            decode = ParakeetDecoder(self._model_id)
+            start = self._load()
         except Exception as error:  # noqa: BLE001
             self._loaded.set_exception(error)
             return
-        self._loaded.set_result(decode)
+        self._loaded.set_result(None)
         while (job := self._next_job()) is not None:
-            self._run(job, decode)
+            self._run(job, start)
 
     def _next_job(self) -> Job | None:
         with self._condition:
@@ -242,9 +225,9 @@ class Transcriber(QObject):
                 self._generation, utterance_id, self._snapshots.pop(utterance_id), final=False
             )
 
-    def _run(self, job: Job, decode: ParakeetDecoder) -> None:
+    def _run(self, job: Job, start: StartUtterance) -> None:
         try:
-            update = self._advance(job, decode)
+            update = self._advance(job, start)
         except TranscriptionError as error:
             self._utterances.pop(job.utterance_id, None)
             if self._is_current(job):
@@ -253,15 +236,14 @@ class Transcriber(QObject):
         if self._is_current(job):
             self.updated.emit(update)
 
-    def _advance(self, job: Job, decode: ParakeetDecoder) -> SpeechUpdate:
-        utterance = self._utterances.setdefault(
-            job.utterance_id, Utterance(job.utterance_id, decode)
-        )
-        samples = _decode_samples(job.pcm)
-        if not job.final:
-            return utterance.listen(samples)
-        del self._utterances[job.utterance_id]
-        return utterance.finish(samples)
+    def _advance(self, job: Job, start: StartUtterance) -> SpeechUpdate:
+        utterance = self._utterances.get(job.utterance_id)
+        if utterance is None:
+            utterance = start(job.utterance_id)
+            self._utterances[job.utterance_id] = utterance
+        if job.final:
+            del self._utterances[job.utterance_id]
+        return utterance.advance(job.pcm, final=job.final)
 
     def _is_current(self, job: Job) -> bool:
         with self._condition:
@@ -306,6 +288,6 @@ def _require_whole_samples(pcm: bytes) -> None:
         raise TranscriptionError(f"The utterance holds an odd number of bytes: {len(pcm)}")
 
 
-def _decode_samples(pcm: bytes) -> np.ndarray:
+def decode_samples(pcm: bytes | memoryview) -> np.ndarray:
     int16 = np.frombuffer(pcm, dtype="<i2")
     return int16.astype(np.float32) / INT16_FULL_SCALE
