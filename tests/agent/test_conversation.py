@@ -212,8 +212,8 @@ def test_empty_jpeg_is_rejected():
         conversation.messages("state", b"")
 
 
-def make_instruction(instruction_id: str, text: str, corrects: str | None = None) -> Instruction:
-    return Instruction(instruction_id, text, None, corrects)
+def make_instruction(instruction_id: str, text: str) -> Instruction:
+    return Instruction(instruction_id, text, None)
 
 
 def test_plain_instruction_matches_add_user():
@@ -224,42 +224,6 @@ def test_plain_instruction_matches_add_user():
     by_user.add_user("make them clean", None)
 
     assert by_instruction.messages("state", JPEG) == by_user.messages("state", JPEG)
-
-
-def test_correction_names_the_old_and_the_new_text():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "make them clean"))
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
-
-    conversation.add_instruction(make_instruction("i-2", "make them green", "i-1"))
-
-    last = text_of(conversation.messages("state", JPEG)[-1])
-    assert (
-        'Correction of a misheard instruction: I said "make them green", not "make them clean".'
-        in last
-    )
-
-
-def test_second_correction_names_the_newest_text():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "make them clean"))
-    conversation.add_instruction(make_instruction("i-2", "make them green", "i-1"))
-
-    conversation.add_instruction(make_instruction("i-3", "make them gray", "i-1"))
-
-    last = text_of(conversation.messages("state", JPEG)[-1])
-    assert 'I said "make them gray", not "make them green".' in last
-
-
-def test_correction_of_an_unknown_instruction_is_rejected():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "make them clean"))
-    version = conversation.version
-
-    with pytest.raises(ValueError, match="i-9"):
-        conversation.add_instruction(make_instruction("i-2", "make them green", "i-9"))
-
-    assert conversation.version == version
 
 
 def test_repeated_instruction_id_is_rejected():
@@ -281,27 +245,6 @@ def test_answer_matches_add_user_with_its_question():
     by_user.add_user("Agenda", "q-1")
 
     assert by_answer.messages("state", JPEG) == by_user.messages("state", JPEG)
-
-
-def test_an_answer_can_be_corrected_by_its_id():
-    conversation = make_conversation()
-    conversation.add_answer(make_instruction("i-1", "Draft"), "q-1")
-
-    conversation.add_instruction(make_instruction("i-2", "Craft", "i-1"))
-
-    last = text_of(conversation.messages("state", JPEG)[-1])
-    assert 'I said "Craft", not "Draft".' in last
-
-
-def test_a_revision_cannot_answer_a_question():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "make them clean"))
-    version = conversation.version
-
-    with pytest.raises(ValueError, match="i-2"):
-        conversation.add_answer(make_instruction("i-2", "make them green", "i-1"), "q-1")
-
-    assert conversation.version == version
 
 
 def test_an_answer_with_a_used_id_is_rejected():
@@ -330,7 +273,7 @@ def test_version_changes_on_each_added_turn():
     seen.append(conversation.version)
     conversation.add_instruction(make_instruction("i-1", "two"))
     seen.append(conversation.version)
-    conversation.add_instruction(make_instruction("i-2", "three", "i-1"))
+    conversation.add_instruction(make_instruction("i-2", "three"))
     seen.append(conversation.version)
     conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
     seen.append(conversation.version)
@@ -424,7 +367,7 @@ def test_a_second_thread_cannot_add_a_turn_while_messages_are_read():
     assert conversation.version == 2
 
 
-def test_repeated_compression_preserves_new_turns_and_corrections():
+def test_repeated_compression_preserves_new_turns():
     conversation = Conversation("Plan", SCHEMA, compact_tokens=50, keep_turns=1)
     conversation.add_instruction(Instruction("a", "Paint red", None))
     conversation.add_reply(ModelReply("start", (), 51))
@@ -437,7 +380,7 @@ def test_repeated_compression_preserves_new_turns_and_corrections():
     prefix = conversation.pending_summary
     assert prefix is not None
     assert [turn.text for turn in prefix] == ["Paint red", "start", "one more", "second"]
-    conversation.add_instruction(Instruction("b", "Paint blue", None, "a"))
+    conversation.add_instruction(Instruction("b", "Paint blue", None))
     version = conversation.version
     conversation.compress(prefix, "Two red circles")
     assert conversation.version > version
