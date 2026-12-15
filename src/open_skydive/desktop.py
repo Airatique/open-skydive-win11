@@ -11,9 +11,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
-from dexter_client import (
-    DEFAULT_READY_WITHIN_S as READY_WITHIN_S,
-)
+from dexter_adapter_mac.desktop import resolve_key
 from dexter_client import (
     DEFAULT_TAKEOVER_S as TAKEOVER_S,
 )
@@ -49,11 +47,9 @@ from dexter_client import (
     Wait,
     open_session,
 )
-from dexter_adapter_mac.desktop import resolve_key
-from dexter_client.session import wait_ready
 from pydantic import BaseModel
 from vla_client.screen import WindowInfo
-from vla_client.session import EndRule, PointerEnd, PointerHow
+from vla_client.session import EndRule, LinkLoss, Phase, PointerEnd, PointerHow, SessionState
 from vla_protocol import Rect
 
 from open_skydive.agent.reply import DesktopAction, Edit
@@ -361,6 +357,7 @@ class Observation:
     refusals: tuple[str, ...]
     playing_line: str
     queued_lines: tuple[str, ...]
+    pointer: str
     confirming: ConfirmRequest | None = None
     steps: tuple[BatchStep, ...] = ()
     windows: tuple[WindowInfo, ...] = ()
@@ -389,6 +386,7 @@ class Observation:
             [(w.id, w.label, w.rect.to_map()) for w in self.windows],
             self.held,
             list(self.queued_lines),
+            self.pointer,
             [[step.id, step.label, step.state] for step in self.steps],
             confirming,
         ]
@@ -396,7 +394,11 @@ class Observation:
 
     @property
     def state(self) -> str:
-        lines = [f"batch: {self.batch_line()}", f"playing: {self.playing_line}"]
+        lines = [
+            f"pointer: {self.pointer}",
+            f"batch: {self.batch_line()}",
+            f"playing: {self.playing_line}",
+        ]
         lines += [f"queued: {line}" for line in self.queued_lines]
         if self.confirming is not None:
             lines.append(
@@ -466,6 +468,12 @@ def describe_action(action: DesktopAction) -> str:
     return ACTION_TEXT[action.tool](action)
 
 
+def pointer_line(state: SessionState) -> str:
+    if state.phase is Phase.READY:
+        return "ready"
+    return f"unavailable, {state.shown()}"
+
+
 def refusal_line(refusal: Refusal) -> str:
     line = f"{refusal.kind} {refusal.id}: {REFUSAL_REASONS[refusal.reason]}"
     return f"{line}. Give it a new id to play it again" if refusal.kind == "set" else line
@@ -532,21 +540,19 @@ class Desktop:
         with self.guard:
             if self.closed or self.session is not None:
                 raise RuntimeError("a desktop opens once and cannot open after close")
-        session = open_session(self.adapter, self.address, prompt=None, takeover_s=TAKEOVER_S)
+        session = open_session(
+            self.adapter,
+            self.address,
+            prompt=None,
+            takeover_s=TAKEOVER_S,
+            link_loss=LinkLoss.KEEP_LOCAL,
+        )
         with self.guard:
             self.session = session
             closed = self.closed
         if closed:
             session.close()
             raise RuntimeError("the desktop was closed while it opened")
-        self.wait_until_ready(session)
-
-    def wait_until_ready(self, session: DexterSession) -> None:
-        try:
-            wait_ready(session, READY_WITHIN_S)
-        except BaseException:
-            session.close()
-            raise
 
     def close(self) -> None:
         logger.info("desktop close")
@@ -674,6 +680,7 @@ class Desktop:
             refusals=tuple(refusals),
             playing_line=self.playing_line(report),
             queued_lines=tuple(self.text_of(i) for i in report.pending if i != held),
+            pointer=pointer_line(report.state),
             confirming=self.confirm_request(session, report),
             steps=self.steps_of(report, held),
             windows=session.windows(),
@@ -819,6 +826,12 @@ class Desktop:
     ) -> list[Action]:
         display = session.displays()[0]
         tools = [reply.action.tool if reply.tool == "confirm" else reply.tool for reply in replies]
+        state = session.state()
+        if "pointer" in tools and state.phase is not Phase.READY:
+            raise ValueError(
+                f"The pointer is {pointer_line(state)}. "
+                "Use click, drag, move and scroll at pixels of the current frame."
+            )
         if any(tool in COORDINATE_TOOLS for tool in tools) and display != observation.display:
             raise StaleFrame
         actions = [convert_action(reply, observation.frame, display, self) for reply in replies]

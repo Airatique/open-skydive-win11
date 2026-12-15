@@ -73,6 +73,8 @@ Use `click`, `drag`, `move` and `scroll` with coordinates only in two cases:
 
 Use `press_key` for a known shortcut and `type` for text.
 
+The `pointer` line of the state says whether Dexter is ready. While it says unavailable, do not send `pointer` actions. Do the mouse work with `click`, `drag`, `move` and `scroll` at pixels of the screenshot. Send only the steps for the screen you see now, then plan the next steps from the next screenshot. Once the line says ready, use Dexter again.
+
 # Actions
 
 Coordinates are pixels of the screenshot you got.

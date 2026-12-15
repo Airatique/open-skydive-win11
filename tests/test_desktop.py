@@ -31,7 +31,7 @@ from dexter_client import (
 )
 from dexter_client.frame import shown_size
 from vla_client.screen import MouseCommand, ScreenPoint, WindowInfo
-from vla_client.session import EndRule, PointerHow
+from vla_client.session import EndRule, LinkLoss, Phase, PointerHow, SessionState
 from vla_protocol import Rect
 
 from open_skydive import desktop as desktop_module
@@ -168,6 +168,61 @@ def rig(monkeypatch, pointer_input):
     pointer_input(made.thin)
     yield made
     made.desktop.close()
+
+
+@pytest.fixture
+def waiting_rig(monkeypatch):
+    made = Rig(load_fakes(monkeypatch), monkeypatch)
+    made.factory.configure = None
+    made.desktop.open()
+    yield made
+    made.desktop.close()
+
+
+def test_the_desktop_opens_before_dexter_is_ready_and_clicks_by_pixel(waiting_rig):
+    assert waiting_rig.factory.calls[0][5] is LinkLoss.KEEP_LOCAL
+    observation = waiting_rig.desktop.observe(WAIT_S)
+    assert "pointer: unavailable, session opening: waiting for a worker" in observation.state
+    for refused in (
+        pointer("a", "Click the title field"),
+        ConfirmAction(
+            id="b",
+            tool="confirm",
+            question='Send "Draft" to Alice?',
+            action=pointer("c", 'Click the "Send" button'),
+        ),
+    ):
+        with pytest.raises(ActionRefused, match="pointer is unavailable"):
+            waiting_rig.desktop.apply(Submit(kind="submit", actions=[refused]), observation)
+    waiting_rig.desktop.apply(
+        Submit(kind="submit", actions=[click("d", 10, 10), typing("e", "Draft")]), observation
+    )
+    waiting_rig.settle()
+    assert "".join(waiting_rig.typed()) == "Draft"
+    assert ("down", "left", 1) in waiting_rig.screen.events
+    assert waiting_rig.thin.calls.count("type:Draft") == 1
+    waiting_rig.thin.ready()
+    ready = waiting_rig.desktop.observe(WAIT_S)
+    assert "pointer: ready" in ready.state
+    assert ready.key != observation.key
+
+
+def test_a_lost_server_link_keeps_frames_and_pixel_input(waiting_rig):
+    waiting_rig.thin.set_state(
+        SessionState(Phase.LOCAL, "the pointer model is unavailable: no free worker came")
+    )
+    observation = waiting_rig.desktop.observe(WAIT_S)
+    assert (
+        "pointer: unavailable, session local: the pointer model is unavailable" in observation.state
+    )
+    assert observation.jpeg
+    with pytest.raises(ActionRefused, match="pointer is unavailable"):
+        waiting_rig.desktop.apply(
+            Submit(kind="submit", actions=[pointer("a", "Click the title field")]), observation
+        )
+    waiting_rig.desktop.apply(Submit(kind="submit", actions=[typing("b", "Draft")]), observation)
+    waiting_rig.settle()
+    assert "".join(waiting_rig.typed()) == "Draft"
 
 
 def submit(rig: Rig, *actions) -> object:
@@ -508,29 +563,11 @@ def test_a_missing_permission_fails_the_open_without_a_prompt(monkeypatch):
         made.desktop.open()
 
 
-def test_close_during_the_ready_wait_returns_promptly_and_releases_the_session(monkeypatch):
+def test_close_before_dexter_is_ready_releases_the_session(monkeypatch):
     made = Rig(load_fakes(monkeypatch), monkeypatch)
     made.factory.configure = None
-    outcome = []
-
-    def opening():
-        try:
-            made.desktop.open()
-        except Exception as error:  # noqa: BLE001
-            outcome.append(error)
-
-    thread = threading.Thread(target=opening, daemon=True)
-    thread.start()
-    for _ in range(500):
-        if made.desktop.session is not None:
-            break
-        thread.join(0.01)
-
+    made.desktop.open()
     made.desktop.close()
-    thread.join(5)
-
-    assert not thread.is_alive()
-    assert isinstance(outcome[0], SessionEnded)
     assert made.thin.close_count == 1
     assert "lock_release" in made.adapter.order
 
