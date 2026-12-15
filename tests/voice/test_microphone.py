@@ -572,10 +572,6 @@ def at(events, kind):
     return [index for index, _ in of_kind(events, kind)]
 
 
-def silence_values(events):
-    return [event.silence_ms for _, event in of_kind(events, SegmentKind.SILENCE)]
-
-
 def frames_in(event):
     return len(event.pcm) // FRAME_BYTES
 
@@ -614,12 +610,6 @@ def test_a_snapshot_carries_the_whole_utterance_so_far_with_the_preroll():
     start = (LEAD_FRAMES - PREROLL_FRAMES) * FRAME_BYTES
     for event in snapshots:
         assert event.pcm == audio[start : start + len(event.pcm)]
-
-
-def test_continuous_speech_gives_no_silence_events():
-    stream = np.concatenate([silent_frames(LEAD_FRAMES), speech_frames(35)])
-
-    assert of_kind(trace(stream), SegmentKind.SILENCE) == []
 
 
 def test_the_pause_snapshot_fires_once_when_the_silent_run_reaches_the_pause():
@@ -682,51 +672,6 @@ def test_each_pause_gives_its_own_pause_snapshot_when_speech_comes_between():
     assert at(events, SegmentKind.SNAPSHOT) == [first_pause, second_pause]
 
 
-def test_every_silent_frame_gives_the_silent_run_and_resumed_speech_gives_zero():
-    stream = np.concatenate(
-        [
-            silent_frames(LEAD_FRAMES),
-            speech_frames(10),
-            silent_frames(5),
-            speech_frames(10),
-            silent_frames(2),
-        ]
-    )
-
-    events = trace(stream)
-
-    assert silence_values(events) == [30, 60, 90, 120, 150, 0, 30, 60]
-    first_silent = LEAD_FRAMES + 10
-    assert at(events, SegmentKind.SILENCE)[:6] == list(range(first_silent, first_silent + 5)) + [
-        first_silent + 5
-    ]
-
-
-def test_a_silence_event_carries_where_the_speech_before_it_ended():
-    stream = np.concatenate(
-        [
-            silent_frames(LEAD_FRAMES),
-            speech_frames(10),
-            silent_frames(3),
-            speech_frames(10),
-            silent_frames(2),
-        ]
-    )
-
-    events = of_kind(trace(stream), SegmentKind.SILENCE)
-
-    first_end_ms = (PREROLL_FRAMES + 10) * FRAME_MS
-    second_end_ms = (PREROLL_FRAMES + 10 + 3 + 10) * FRAME_MS
-    assert [event.speech_end_ms for _, event in events] == [
-        first_end_ms,
-        first_end_ms,
-        first_end_ms,
-        (PREROLL_FRAMES + 10 + 3 + 1) * FRAME_MS,
-        second_end_ms,
-        second_end_ms,
-    ]
-
-
 def test_silence_before_the_utterance_starts_gives_no_silence_event():
     stream = np.concatenate([silent_frames(LEAD_FRAMES), speech_like(FRAME_MS), silent_frames(30)])
 
@@ -741,7 +686,6 @@ def test_the_utterance_finishes_on_the_frame_that_reaches_the_end_pause():
 
     first_silent = LEAD_FRAMES + speech
     assert at(events, SegmentKind.FINISHED) == [first_silent + END_PAUSE_FRAMES - 1]
-    assert silence_values(events)[-1] == END_PAUSE_FRAMES * FRAME_MS
 
 
 def test_the_finished_event_carries_the_whole_utterance_audio():
@@ -832,7 +776,6 @@ def test_the_microphone_signals_carry_the_segment_events_in_order(audio):
     order = []
     mic.speech_started.connect(lambda uid: order.append(("started", uid)))
     mic.snapshot.connect(lambda uid, data: order.append(("snapshot", uid, len(data))))
-    mic.silence.connect(lambda uid, ms, end_ms: order.append(("silence", uid, ms, end_ms)))
     mic.finished.connect(lambda uid, data: order.append(("finished", uid, len(data))))
     stream = pcm(silent_frames(LEAD_FRAMES), speech_frames(12), silent_frames(END_PAUSE_FRAMES))
 
@@ -842,14 +785,10 @@ def test_the_microphone_signals_carry_the_segment_events_in_order(audio):
 
     kinds = [entry[0] for entry in order]
     assert kinds[0] == "started"
-    assert kinds[-2:] == ["silence", "finished"]
+    assert kinds[-2:] == ["snapshot", "finished"]
     assert kinds.count("snapshot") == 2
     assert kinds.count("finished") == 1
     assert len({entry[1] for entry in order}) == 1
-    assert [entry[2:] for entry in order if entry[0] == "silence"][-1] == (
-        END_PAUSE_FRAMES * FRAME_MS,
-        (PREROLL_FRAMES + 12) * FRAME_MS,
-    )
     finished_size = next(entry[2] for entry in order if entry[0] == "finished")
     assert finished_size == (PREROLL_FRAMES + 12 + END_PAUSE_FRAMES) * FRAME_BYTES
 

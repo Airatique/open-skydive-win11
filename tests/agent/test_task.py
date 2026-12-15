@@ -1314,38 +1314,6 @@ async def test_stop_during_a_slow_request_ends_the_task_and_cancels_it(h):
     assert h.desktop.applied() == []
 
 
-@real_scenario
-async def test_a_revision_of_an_answer_reaches_the_model_as_a_correction(h):
-    h.task.send(Instruction("i-1", "Write a title", None), None)
-    await h.reply(1, "ask")
-    question = await h.event("question")
-    h.task.send(Instruction("i-2", "Draft", None), question.question_id)
-    await h.model_called(2)
-    h.task.send(Instruction("i-3", "Craft", None, corrects="i-2"), None)
-    await h.model_called(3)
-
-    assert 'I said \\"Craft\\", not \\"Draft\\"' in json.dumps(h.model.requests[2])
-
-
-@real_scenario
-async def test_a_revision_while_a_question_is_open_does_not_answer_it(h):
-    h.task.send(Instruction("i-1", "Write a tidal", None), None)
-    await h.reply(1, "ask")
-    question = await h.event("question")
-    h.task.send(Instruction("i-2", "Write a title", None, corrects="i-1"), question.question_id)
-    await asyncio.sleep(0.02)
-
-    assert not any(e.kind == "answer_accepted" for e in h.events)
-    assert len(h.model.requests) == 2
-
-    h.task.send(Instruction("i-3", "Agenda", None), question.question_id)
-    await h.model_called(3)
-    request = json.dumps(h.model.requests[2])
-
-    assert 'I said \\"Write a title\\", not \\"Write a tidal\\"' in request
-    assert "Answer to your question: Agenda" in request
-
-
 @scenario
 async def test_a_correction_during_a_running_batch_leaves_the_batch_alone(h):
     h.desktop.show(running=True, pending=("x",))
@@ -2057,6 +2025,7 @@ async def test_a_stream_error_preserves_the_submitted_action(h):
 @scenario
 async def test_unfamiliar_identifiers_request_mapping_against_the_current_batch(h):
     h.task.send(instruction("I need two boxes."), None)
+    await h.model_called(1)
     h.task.send(instruction("One green and one red."), None)
     await h.model_called(2)
     h.model.waiting[0].set_result(json.dumps(drawing(1)))

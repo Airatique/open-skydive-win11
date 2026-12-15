@@ -720,21 +720,24 @@ def test_stop_shows_stopping_until_the_task_ends_and_clears_the_task(rig, qtbot)
     qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.NONE, timeout=5000)
 
 
-def test_a_new_task_during_stopping_shows_its_own_work_then_stopping_again(rig, qtbot):
+def test_a_new_task_during_stopping_shows_its_own_work_and_starts_after_the_old_task_ends(
+    rig, qtbot
+):
     rig.app.submit("open notes")
     release = threading.Event()
     rig.tasks[0].hang = release
     rig.app.stop()
 
     rig.app.submit("open mail")
+
+    assert rig.panel.works[-1] == WorkState.THINKING
+    assert not rig.tasks[1].started.wait(0.3)
+    release.set()
+    qtbot.waitUntil(rig.tasks[1].started.is_set, timeout=5000)
+    assert rig.tasks[0].finished.is_set()
     assert rig.panel.works[-1] == WorkState.THINKING
     rig.tasks[1].emit(FakeEvent("finish", "Done"))
-    rig.tasks[1].inbox.put(None)
-    qtbot.waitUntil(lambda: rig.tasks[1].finished.is_set(), timeout=5000)
-    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.STOPPING, timeout=5000)
-
-    release.set()
-    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.NONE, timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.DONE, timeout=5000)
 
 
 def test_a_waiting_event_shows_no_work_and_keeps_the_task_open(rig, qtbot):
@@ -930,15 +933,14 @@ def test_a_stable_complete_sentence_reaches_the_task_while_speech_goes_on(rig):
     assert rig.panel.running
 
 
-def test_a_pause_submits_a_likely_complete_instruction_before_the_end_pause(rig):
+def test_a_sentence_goes_out_once_its_ending_is_stable_without_waiting_for_a_pause(rig):
     rig.microphone.speech_started.emit(1)
     rig.transcriber.updated.emit(heard("open the notes app"))
-    rig.microphone.silence.emit(1, 180, 1200)
     assert [task.sent for task in rig.tasks] == [[]]
 
-    rig.microphone.silence.emit(1, 210, 1200)
+    rig.transcriber.updated.emit(heard("open the notes app.", revision=2))
 
-    assert rig.tasks[0].sent == [("open the notes app", None)]
+    assert rig.tasks[0].sent == [("open the notes app.", None)]
 
 
 def test_speech_opens_a_task_without_sending_partial_words(rig):
@@ -981,14 +983,17 @@ def test_an_early_task_is_released_quietly_when_speech_gives_no_instruction(rig,
     assert app_module.STOP_NOTE not in conversation_text(rig)
 
 
-def test_a_one_word_correction_goes_to_the_running_task(rig):
+def test_a_one_word_instruction_goes_to_the_running_task_when_the_utterance_ends(rig):
     rig.app.submit("draw three rectangles")
     rig.microphone.speech_started.emit(1)
 
     rig.transcriber.updated.emit(heard("green"))
+    assert rig.tasks[0].sent == [("draw three rectangles", None)]
+
+    rig.microphone.finished.emit(1, b"pcm")
+    rig.transcriber.updated.emit(heard("green", revision=2, final=True))
 
     assert len(rig.tasks) == 1
-    rig.microphone.silence.emit(1, 150, 100)
     assert rig.tasks[0].sent[-1] == ("green", None)
 
 
