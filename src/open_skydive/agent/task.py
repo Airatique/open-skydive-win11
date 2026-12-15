@@ -4,28 +4,30 @@ import asyncio
 import logging
 import threading
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from dexter_client import StaleFrame, UserTookControl
 
 from open_skydive.agent.conversation import Instruction
 from open_skydive.agent.model import ModelError, Purpose, Verdict
+from open_skydive.agent.plan import Plan, Resolution, Snapshot
 from open_skydive.agent.reply import (
     Ask,
     Continue,
     Edit,
     Finish,
+    Reply,
     ReplyError,
     Say,
     StopBatch,
     Submit,
     action_ids,
-    closed_actions,
     parse_reply,
+    streamed_submit,
 )
 from open_skydive.desktop import ActionRefused, ApprovalStale
 from open_skydive.session_record import EventKind
@@ -112,16 +114,32 @@ def observation_fields(observation: Observation) -> dict:
     }
 
 
-def keep_outcome(request: asyncio.Future[ModelReply]) -> None:
-    if not request.cancelled():
-        request.exception()
+@dataclass
+class _Call:
+    id: int
+    seq: int
+    base: Snapshot
+    observation: Observation
+    state: str
+    messages: list[dict]
+    feedback: int
+    owed: bool
+    conflicts: list[str] | None
+    taken: dict[str, DesktopAction] = field(default_factory=dict)
+    failure: str | None = None
+    result: ModelReply | None = None
+    future: asyncio.Task[None] | None = None
+
+    @property
+    def checking(self) -> bool:
+        return self.observation.running
 
 
 @dataclass
-class _Stream:
-    observation: Observation
-    taken: dict[str, DesktopAction]
-    failure: str | None = None
+class _Output:
+    call: _Call
+    prefix: Submit | None = None
+    handled: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(frozen=True)
@@ -160,8 +178,18 @@ class Task:
         self._desktop_lock = threading.Lock()
         self._stopped = threading.Event()
         self._inbox: list[_Message] = []
-        self._generation = 0
-        self._routed_generation = 0
+        self._counter = 0
+        self._output: asyncio.Queue[_Output] = asyncio.Queue()
+        self._calls: dict[int, _Call] = {}
+        self._accepted: list[_Message] = []
+        self._instructions: list[Instruction] = []
+        self._plan = Plan()
+        self._conflicts: list[str] = []
+        self._running = False
+        self._ended_batch = False
+        self._refresh = False
+        self._consumed = 0
+        self._reported = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_signal = asyncio.Event()
         self._inbox_signal = asyncio.Event()
@@ -172,26 +200,18 @@ class Task:
         self._ready = False
         self._ended = False
         self._intake_closed = False
-        self._has_input = False
-        self._input_unanswered = False
         self._owes_turn = False
-        self._turn_was_owed = False
         self._steps: tuple[BatchStep, ...] = ()
         self._release_reported = False
         self._question: str | None = None
-        self._sent_ids: set[str] = set()
         self._carried: list[str] = []
         self._compression: asyncio.Task[None] | None = None
-        self._checking = False
-        self._in_flight: list[str] = []
-        self._stream: _Stream | None = None
 
     def send(self, instruction: Instruction, question_id: str | None) -> bool:
         with self._lock:
             if self._stopped.is_set() or self._intake_closed:
                 return False
             self._inbox.append(_Message(instruction, question_id))
-            self._generation += 1
             self._wake(self._inbox_signal)
             return True
 
@@ -200,7 +220,6 @@ class Task:
             if self._stopped.is_set() or self._intake_closed:
                 return False
             self._picked.append((question_id, verdict))
-            self._generation += 1
             self._wake(self._inbox_signal)
             return True
 
@@ -290,6 +309,10 @@ class Task:
             await self._play()
         finally:
             watcher.cancel()
+            futures = [c.future for c in self._calls.values() if c.future is not None]
+            for future in futures:
+                future.cancel()
+            await asyncio.gather(watcher, *futures, return_exceptions=True)
 
     async def _watch_steps(self) -> None:
         while True:
@@ -301,35 +324,136 @@ class Task:
 
     async def _play(self) -> None:
         while not self._ended:
-            if self._question is not None or not self._has_input:
-                await self._guard(self._wait_activity())
-                self._route_messages()
-            else:
-                await self._take_turn()
+            await self._wait_for_event()
+            observation = await self._observe()
+            await self._schedule(observation)
+            if not self._output.empty():
+                await self._process(self._output.get_nowait(), observation)
 
-    async def _take_turn(self) -> None:
-        wait_s = NO_WAIT_S if self._decision_owed() else self._observe_wait_s
-        observation = await self._observe(wait_s)
-        self._route_messages()
-        await self._answer_confirm()
-        news = (
-            self._input_unanswered
-            or self._owes_turn
-            or self._carried
-            or observation.results
-            or observation.refusals
-        )
-        if news:
-            await self._decide(observation)
-        elif not observation.running:
-            await self._guard(self._wait_activity())
-            self._route_messages()
+    async def _wait_for_event(self) -> None:
+        self._inbox_signal.clear()
+        if self._input_pending() or not self._output.empty() or self._owes_turn:
+            return
+        if self._refresh or self._can_reconcile():
+            return
+        if self._running:
+            try:
+                async with asyncio.timeout(self._observe_wait_s):
+                    await self._guard(self._inbox_signal.wait())
+            except TimeoutError:
+                return
+        else:
+            await self._guard(self._inbox_signal.wait())
 
-    async def _observe(self, wait_s: float) -> Observation:
-        observation = await self._call(self._desktop.observe, wait_s)
+    async def _observe(self) -> Observation:
+        wait = NO_WAIT_S if self._input_pending() or self._refresh else self._observe_wait_s
+        observation = await self._call(self._desktop.observe, wait)
+        self._refresh = False
         self._record_observation(observation)
         self._track_confirm(observation)
+        self._carried.extend(report_lines(observation))
+        self._ended_batch = self._running and not observation.running and not observation.held
+        self._running = observation.running
         return observation
+
+    def _can_reconcile(self) -> bool:
+        return bool(self._conflicts) and not any(call.conflicts for call in self._calls.values())
+
+    async def _schedule(self, observation: Observation) -> None:
+        self._route_messages()
+        await self._answer_confirm()
+        pending, self._accepted = self._accepted, []
+        for message in pending:
+            self._add_message(message)
+            self._instructions.append(message.instruction)
+            await self._launch(observation)
+        if self._question is not None or not self._instructions:
+            return
+        if self._can_reconcile():
+            conflicts, self._conflicts = self._conflicts, []
+            await self._launch(observation, conflicts)
+        elif not pending and self._needs_check(observation):
+            await self._launch(observation)
+
+    def _needs_check(self, observation: Observation) -> bool:
+        if self._owes_turn or self._ended_batch:
+            return True
+        if self._reported >= self._consumed + len(self._carried):
+            return False
+        if observation.running:
+            return not any(call.checking or call.taken for call in self._calls.values())
+        return True
+
+    async def _launch(self, observation: Observation, conflicts: list[str] | None = None) -> None:
+        screen = await self._call(self._read_screen, observation)
+        self._counter += 1
+        seq = len(self._instructions)
+        carried = [line for line in self._carried if line not in report_lines(observation)]
+        state = "\n".join(
+            [screen.state, *carried, f"Through instruction {seq}", self._plan.describe()]
+        )
+        if conflicts:
+            state += (
+                "\nReconcile these unexecuted proposals against the current screen:\n"
+                + "\n".join(conflicts)
+            )
+        messages = self._conversation.messages(state, screen.jpeg)
+        call = _Call(
+            self._counter,
+            seq,
+            self._plan.snapshot(),
+            observation,
+            state,
+            messages,
+            self._consumed + len(self._carried),
+            self._owes_turn,
+            conflicts,
+        )
+        self._owes_turn = False
+        self._reported = call.feedback
+        self._calls[call.id] = call
+        self._emit(TaskEvent("thinking", "Thinking"))
+        call.future = asyncio.create_task(self._request(call))
+
+    async def _request(self, call: _Call) -> None:
+        async def receive(text: str) -> None:
+            prefix = streamed_submit(text)
+            if prefix is None or len(prefix.actions) <= len(call.taken):
+                return
+            event = _Output(call, prefix)
+            self._output.put_nowait(event)
+            self._inbox_signal.set()
+            await event.handled.wait()
+
+        purpose = Purpose.RECONCILE if call.conflicts else Purpose.TURN
+        handler = None if call.checking or call.observation.held else receive
+        try:
+            call.result = await self._model.complete(call.messages, purpose, handler)
+        finally:
+            self._output.put_nowait(_Output(call))
+            self._inbox_signal.set()
+
+    async def _process(self, event: _Output, observation: Observation) -> None:
+        call = event.call
+        if event.prefix:
+            try:
+                await self._stream_actions(call, event.prefix, observation)
+            finally:
+                event.handled.set()
+            return
+        del self._calls[call.id]
+        assert call.future is not None
+        try:
+            await call.future
+            assert call.result is not None
+            await self._decide(call, call.result, observation)
+        except ModelError:
+            if call.seq == len(self._instructions) and not self._input_pending():
+                raise
+        except (ActionRefused, ReplyError) as exc:
+            self._refuse_reply(str(exc))
+        except StaleFrame:
+            self._refuse_reply(STALE_FRAME_NOTE)
 
     def _record_observation(self, observation: Observation) -> None:
         fields = observation_fields(observation)
@@ -338,52 +462,89 @@ class Task:
         self._observed = fields
         self._record.event(EventKind.OBSERVATION, **fields)
 
-    async def _decide(self, observation: Observation) -> None:
-        model_reply = await self._request_decision(observation)
-        if model_reply is None:
-            return
-        text = model_reply.text
-        self._add_reply(model_reply)
+    async def _decide(self, call: _Call, result: ModelReply, current: Observation) -> None:
         try:
-            reply = parse_reply(text)
-            logger.info("model reply kind %s", type(reply).__name__)
+            reply = parse_reply(result.text)
         except ReplyError as exc:
-            logger.warning("model reply invalid: %s; the reply was %r", exc, text)
-            self._record.event(EventKind.REPLY_INVALID, error=str(exc), text=text)
-            self._carried.append(f"Your last reply was invalid: {exc}")
+            self._record.event(EventKind.REPLY_INVALID, error=str(exc), text=result.text)
             self._emit(TaskEvent("error", f"The model sent an invalid reply: {exc}"))
-            return
+            raise ReplyError(f"Your last reply was invalid: {exc}") from exc
         self._record.event(
             EventKind.REPLY_PARSED, reply=reply.model_dump(mode="json", by_alias=True)
         )
-        try:
-            await self._call(self._desktop.look, reply.look, observation)
-        except StaleFrame:
-            self._refuse_reply(STALE_FRAME_NOTE)
+        if call.failure:
+            raise ActionRefused(call.failure)
+        if self._resolution(call, reply, current) != Resolution.ACCEPT:
             return
-        except ActionRefused as exc:
-            self._refuse_reply(f"{exc} Fix the reply and send it again.")
-            return
-        handlers: dict[type, Callable[[Any, Observation], Awaitable[None]]] = {
-            Submit: self._on_steps,
-            Edit: self._on_steps,
-            Continue: self._on_continue,
-            StopBatch: self._on_stop_batch,
-            Ask: self._on_ask,
-            Say: self._on_say,
-            Finish: self._on_finish,
-        }
-        await handlers[type(reply)](reply, observation)
+        await self._call(self._desktop.look, reply.look, call.observation)
+        if isinstance(reply, Submit | Edit):
+            await self._execute(call, reply, current)
+        else:
+            await self._control(call, reply, current)
+        if not call.taken:
+            self._plan.accept(reply, call.base, call.seq)
+        count = max(0, call.feedback - self._consumed)
+        del self._carried[:count]
+        self._consumed += count
+        self._add_reply(result, call.state)
+
+    def _resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
+        if self._question is not None:
+            return Resolution.COVERED
+        if not isinstance(reply, Submit | Edit):
+            return self._control_resolution(call, reply, current)
+        resolution = self._plan.resolve(reply, call.base, call.seq)
+        if call.taken and call.base.revision != self._plan.revision:
+            resolution = Resolution.RECONCILE
+        if resolution == Resolution.RECONCILE:
+            self._conflicts.append(reply.model_dump_json(by_alias=True))
+        return resolution
+
+    def _control_resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
+        if call.seq != len(self._instructions) or call.base.revision != self._plan.revision:
+            return Resolution.COVERED
+        if self._input_pending() or (call.checking and not current.running):
+            return Resolution.COVERED
+        self._plan.validate(reply, call.base, call.seq)
+        if isinstance(reply, Finish):
+            self._plan.verify(reply, call.seq)
+            if current.running or current.held or self._confirm:
+                raise ActionRefused("Wait for the batch to end before verifying.")
+        return Resolution.ACCEPT
+
+    async def _control(self, call: _Call, reply: Reply, current: Observation) -> None:
+        match reply:
+            case Finish():
+                await self._finish(reply)
+            case Ask():
+                await self._on_ask(reply, current)
+            case StopBatch():
+                await self._stop_current(current)
+            case Say() | Continue():
+                if isinstance(reply, Say):
+                    self._emit(TaskEvent("say", reply.text))
+                self._leave_batch_alone(current, call)
+
+    async def _finish(self, reply: Finish) -> None:
+        if self._close_intake_unless_unread():
+            await self._end(TaskEvent("finish", reply.text), stop_batch=True)
+
+    async def _stop_current(self, current: Observation) -> None:
+        if current.running or current.held:
+            await self._call(self._desktop.stop_batch)
+            self._withdraw_confirm()
+        self._owes_turn = True
 
     def _refuse_reply(self, note: str) -> None:
         self._record.event(EventKind.REPLY_REFUSED, note=note)
         self._carried.append(note)
+        self._owes_turn = True
 
-    def _add_reply(self, model_reply: ModelReply) -> None:
+    def _add_reply(self, model_reply: ModelReply, state: str) -> None:
         with self._lock:
             if self._stopped.is_set():
                 raise _Stopped
-            self._conversation.add_reply(model_reply)
+            self._conversation.add_reply(model_reply, state)
         self._start_compression()
 
     async def _cancel_compression(self) -> None:
@@ -409,67 +570,6 @@ class Task:
         finally:
             self._compression = None
 
-    async def _request_decision(self, observation: Observation) -> ModelReply | None:
-        generation = self._routed_generation
-        screen = await self._call(self._read_screen, observation)
-        carried, self._carried = self._carried, []
-        self._in_flight = [*carried, *report_lines(observation)]
-        self._checking = observation.running and not self._input_unanswered and not self._owes_turn
-        flags = (self._input_unanswered, self._owes_turn)
-        self._input_unanswered = False
-        self._turn_was_owed = self._owes_turn
-        self._owes_turn = False
-        messages = self._conversation.messages("\n".join([screen.state, *carried]), screen.jpeg)
-        logger.info("model request with %d messages", len(messages))
-        self._emit(TaskEvent("thinking", "Thinking"))
-        idle = not observation.running and observation.held is None
-        self._stream = _Stream(observation, {}) if idle else None
-        on_text = None if self._stream is None else self._take_streamed
-        text = await self._await_reply(
-            self._model.complete(messages, Purpose.TURN, on_text), generation
-        )
-        in_flight, self._in_flight = self._in_flight, []
-        if text is None:
-            logger.info("model request superseded")
-            self._record.event(EventKind.REQUEST_DROPPED)
-            self._input_unanswered, self._owes_turn = flags
-            if self._checking:
-                self._owes_turn = True
-            self._carried = [*in_flight, *self._carried]
-        return text
-
-    async def _take_streamed(self, text: str) -> None:
-        stream = self._stream
-        if stream is None or stream.failure is not None:
-            return
-        fresh = self._fresh_actions(stream, text)
-        if not fresh:
-            return
-        first = not stream.taken
-        try:
-            await self._call(self._send_streamed, fresh, stream.observation, first)
-        except StaleFrame:
-            stream.failure = STALE_FRAME_NOTE
-            return
-        except ActionRefused as exc:
-            stream.failure = f"{exc} Fix the reply and send it again."
-            return
-        for action in fresh:
-            stream.taken[action.id] = action
-        self._record.event(EventKind.ACTIONS_STREAMED, ids=[action.id for action in fresh])
-        self._sent_ids.update(action.id for action in fresh)
-        logger.info("streamed %s", ", ".join(action.id for action in fresh))
-
-    def _fresh_actions(self, stream: _Stream, text: str) -> list[DesktopAction]:
-        fresh: list[DesktopAction] = []
-        for action in closed_actions(text):
-            if action.id in stream.taken:
-                continue
-            if action.id in self._sent_ids:
-                break
-            fresh.append(action)
-        return fresh
-
     def _send_streamed(
         self, actions: list[DesktopAction], observation: Observation, first: bool  # noqa: FBT001
     ) -> None:
@@ -481,52 +581,10 @@ class Task:
             else:
                 self._desktop.append_actions(actions, observation)
 
-    async def _await_reply(self, work: Awaitable[ModelReply], generation: int) -> ModelReply | None:
-        request = asyncio.ensure_future(work)
-        request.add_done_callback(keep_outcome)
-        try:
-            while True:
-                await self._wait_for_news(request)
-                if self._stopped.is_set():
-                    raise _Stopped
-                if generation != self._generation and not self._streamed():
-                    return None
-                if self._checking and self._desktop.batch_finished():
-                    return None
-                if request.done():
-                    return request.result()
-        finally:
-            request.cancel()
-
-    async def _wait_for_news(self, request: asyncio.Future[ModelReply]) -> None:
-        activity = asyncio.ensure_future(self._wait_activity())
-        stop = asyncio.ensure_future(self._stop_signal.wait())
-        try:
-            await asyncio.wait(
-                {request, activity, stop},
-                timeout=self._observe_wait_s if self._checking else None,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        finally:
-            activity.cancel()
-            stop.cancel()
-
-    async def _on_continue(self, reply: Continue, observation: Observation) -> None:
-        self._leave_batch_alone(observation)
-
-    async def _on_stop_batch(self, reply: StopBatch, observation: Observation) -> None:
-        await self._call(self._desktop.stop_batch)
-        self._withdraw_confirm()
-        self._owes_turn = True
-
-    async def _on_say(self, reply: Say, observation: Observation) -> None:
-        self._emit(TaskEvent("say", reply.text))
-        self._leave_batch_alone(observation)
-
-    def _leave_batch_alone(self, observation: Observation) -> None:
+    def _leave_batch_alone(self, observation: Observation, call: _Call) -> None:
         if observation.running:
             return
-        if self._turn_was_owed:
+        if call.owed:
             self._emit(TaskEvent("progress", "The agent is waiting for you."))
             return
         self._owes_turn = True
@@ -536,12 +594,6 @@ class Task:
             )
         else:
             self._carried.append("No batch is running.")
-
-    async def _on_finish(self, reply: Finish, observation: Observation) -> None:
-        if not self._close_intake_unless_unread():
-            self._carried.append(FINISH_OVERTAKEN_NOTE)
-            return
-        await self._end(TaskEvent("finish", reply.text), stop_batch=True)
 
     def _close_intake_unless_unread(self) -> bool:
         with self._lock:
@@ -560,65 +612,54 @@ class Task:
         self._question = uuid.uuid4().hex
         self._emit(TaskEvent("question", reply.text, self._question, tuple(reply.choices)))
 
-    def _streamed(self) -> bool:
-        return self._stream is not None and bool(self._stream.taken)
-
-    async def _on_steps(self, reply: Submit | Edit, observation: Observation) -> None:
-        stream, self._stream = self._stream, None
-        if isinstance(reply, Submit) and stream is not None and stream.taken:
-            await self._finish_stream(reply, stream)
+    async def _stream_actions(self, call: _Call, reply: Submit, current: Observation) -> None:
+        if call.failure or self._question or call.base.revision != self._plan.revision:
             return
-        problem = self._step_problem(reply, observation)
-        if problem is not None:
-            self._refuse_reply(problem)
+        if not call.taken and (current.running or current.held):
             return
         try:
-            await self._call(self._apply_unless_stopped, reply, observation)
+            self._plan.validate(reply, call.base, call.seq)
+            await self._forward(call, reply)
         except StaleFrame:
-            self._refuse_reply(STALE_FRAME_NOTE)
+            call.failure = STALE_FRAME_NOTE
+        except (ActionRefused, ReplyError) as exc:
+            call.failure = str(exc)
+
+    async def _forward(self, call: _Call, reply: Submit) -> None:
+        taken = len(call.taken)
+        if list(call.taken.values()) != reply.actions[:taken]:
+            raise ActionRefused(
+                f"The streamed actions already play. Your reply changed them: {', '.join(call.taken)}"
+            )
+        fresh = reply.actions[taken:]
+        if not fresh:
             return
-        except ActionRefused as exc:
-            self._refuse_reply(f"{exc} Fix the reply and send it again.")
-            return
-        self._record.event(EventKind.ACTIONS_APPLIED, ids=self._step_ids(reply))
-        self._sent_ids.update(self._step_ids(reply))
+        used = self._plan.sent.intersection(action_ids(fresh))
+        if used:
+            raise ActionRefused(f"These ids were used before: {', '.join(used)}")
+        await self._call(self._send_streamed, fresh, call.observation, not taken)
+        self._plan.accept(reply.model_copy(update={"actions": fresh}), call.base, call.seq)
+        call.base = self._plan.snapshot()
+        call.taken.update({action.id: action for action in fresh})
+        self._refresh = True
+        self._record.event(EventKind.ACTIONS_STREAMED, ids=[action.id for action in fresh])
+
+    async def _execute(self, call: _Call, reply: Submit | Edit, current: Observation) -> None:
+        if call.taken and isinstance(reply, Submit):
+            await self._forward(call, reply)
+        else:
+            problem = self._step_problem(reply, current)
+            if problem:
+                raise ActionRefused(problem)
+            if isinstance(reply, Edit) and not current.running and current.held is None:
+                raise ActionRefused("The batch ended. Verify the current screen.")
+            await self._call(self._apply_unless_stopped, reply, call.observation)
+            self._record.event(EventKind.ACTIONS_APPLIED, ids=self._step_ids(reply))
+            self._refresh = True
         self._emit(TaskEvent("acting", f"Sent {len(self._step_ids(reply))} steps."))
 
-    async def _finish_stream(self, reply: Submit, stream: _Stream) -> None:
-        changed = [a.id for a in reply.actions if a.id in stream.taken and stream.taken[a.id] != a]
-        if changed:
-            self._refuse_reply(
-                f"These actions were sent while your reply streamed and your final reply changed them: "
-                f"{', '.join(changed)}. The streamed version plays. Use edit to change them."
-            )
-        if stream.failure is not None:
-            self._refuse_reply(stream.failure)
-            return
-        rest = [a for a in reply.actions if a.id not in stream.taken]
-        used = [a.id for a in rest if a.id in self._sent_ids]
-        if used:
-            self._refuse_reply(
-                f"Nothing more was sent: these ids were used before: {', '.join(used)}. Use new ids."
-            )
-            return
-        if rest:
-            await self._take_streamed_rest(rest, stream)
-        self._emit(TaskEvent("acting", f"Sent {len(reply.actions)} steps."))
-
-    async def _take_streamed_rest(self, rest: list[DesktopAction], stream: _Stream) -> None:
-        try:
-            await self._call(self._send_streamed, rest, stream.observation, False)
-        except StaleFrame:
-            self._refuse_reply(STALE_FRAME_NOTE)
-            return
-        except ActionRefused as exc:
-            self._refuse_reply(f"{exc} Fix the reply and send it again.")
-            return
-        self._record.event(EventKind.ACTIONS_APPLIED, ids=[action.id for action in rest])
-        self._sent_ids.update(action.id for action in rest)
-
     def _step_problem(self, reply: Submit | Edit, observation: Observation) -> str | None:
-        used = [i for i in self._step_ids(reply) if i in self._sent_ids]
+        used = [i for i in self._step_ids(reply) if i in self._plan.sent]
         if isinstance(reply, Submit):
             return self._submit_problem(used, observation)
         return self._edit_problem(used, observation)
@@ -660,7 +701,7 @@ class Task:
         with self._desktop_lock:
             if self._stopped.is_set():
                 raise _Stopped
-            if self._checking and isinstance(reply, Edit):
+            if isinstance(reply, Edit):
                 self._desktop.apply_check(reply, observation)
             else:
                 self._desktop.apply(reply, observation)
@@ -681,7 +722,6 @@ class Task:
         with self._lock:
             messages, self._inbox = self._inbox, []
             picked, self._picked = self._picked, []
-            self._routed_generation = self._generation
         for question_id, verdict in picked:
             confirm = self._confirm
             if confirm is not None and confirm.question_id == question_id:
@@ -703,12 +743,7 @@ class Task:
         self._record_route(message, Route.SPOKEN_VERDICT)
 
     def _accept(self, messages: list[_Message]) -> None:
-        for message in messages:
-            self._add_message(message)
-        if messages and not self._has_input:
-            self._start_compression()
-        self._has_input = self._has_input or bool(messages)
-        self._input_unanswered = self._input_unanswered or bool(messages)
+        self._accepted.extend(messages)
 
     def _record_route(self, message: _Message, route: Route) -> None:
         self._record.event(
@@ -803,6 +838,7 @@ class Task:
                 self._emit(TaskEvent("error", f"The answer no longer applies: {exc}"))
                 continue
             self._emit(TaskEvent("answer_accepted", verdict, confirm.question_id))
+            self._owes_turn = bool(self._calls)
             if verdict is Verdict.REJECT:
                 self._carried.append(
                     f"The user rejected {request.question!r}. The rest of the batch was dropped."
@@ -825,16 +861,6 @@ class Task:
             if self._stopped.is_set():
                 raise _Stopped
             self._desktop.reject(request)
-
-    async def _wait_activity(self) -> None:
-        while True:
-            self._inbox_signal.clear()
-            if self._input_pending():
-                return
-            await self._inbox_signal.wait()
-
-    def _decision_owed(self) -> bool:
-        return self._input_pending() or self._input_unanswered or self._owes_turn
 
     def _input_pending(self) -> bool:
         with self._lock:

@@ -40,7 +40,6 @@ class Conversation:
         self._compact_tokens = compact_tokens
         self._keep_turns = keep_turns
         self._turns: list[Turn] = []
-        self._shown_state: str | None = None
         self._instruction_texts: dict[str, str] = {}
         self._version = 0
         self._lock = threading.RLock()
@@ -48,20 +47,6 @@ class Conversation:
     @property
     def version(self) -> int:
         return self._version
-
-    def fork(self) -> "Conversation":
-        copy = Conversation.__new__(Conversation)
-        copy._lock = threading.RLock()
-        with self._lock:
-            copy.pending_summary = None
-            copy._compact_tokens = self._compact_tokens
-            copy._keep_turns = self._keep_turns
-            copy._system = self._system
-            copy._turns = list(self._turns)
-            copy._shown_state = self._shown_state
-            copy._instruction_texts = dict(self._instruction_texts)
-            copy._version = self._version
-        return copy
 
     def add_instruction(self, instruction: Instruction) -> None:
         with self._lock:
@@ -111,10 +96,11 @@ class Conversation:
                 self._turns.append(Turn("user", f"Answer to your question: {text}"))
             self._version += 1
 
-    def add_reply(self, reply: ModelReply) -> None:
+    def add_reply(self, reply: ModelReply, state: str | None = None) -> None:
         with self._lock:
             require_text(reply.text, "text")
-            self._keep_shown_state()
+            if state is not None:
+                self._keep_state(state)
             self._turns.append(Turn("assistant", reply.text, reply.reasoning))
             self._version += 1
 
@@ -148,7 +134,6 @@ class Conversation:
         with self._lock:
             if not jpeg:
                 raise ValueError("jpeg must not be empty")
-            self._shown_state = state
             messages = [{"role": "system", "content": self._system}]
             for turn in self._turns:
                 messages.extend(turn.reasoning)
@@ -169,15 +154,12 @@ class Conversation:
             )
             return messages
 
-    def _keep_shown_state(self) -> None:
-        if self._shown_state is None:
-            return
+    def _keep_state(self, state: str) -> None:
         if self._turns and self._turns[-1].role == "user":
             last = self._turns.pop()
-            self._turns.append(Turn("user", f"{last.text}\n\n{self._shown_state}"))
+            self._turns.append(Turn("user", f"{last.text}\n\n{state}"))
         else:
-            self._turns.append(Turn("user", self._shown_state))
-        self._shown_state = None
+            self._turns.append(Turn("user", state))
 
 
 def require_text(value: str, name: str) -> None:

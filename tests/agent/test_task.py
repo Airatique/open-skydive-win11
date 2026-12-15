@@ -48,7 +48,11 @@ TEXTS = {
     "continue": {"kind": "continue"},
     "stop_batch": {"kind": "stop_batch"},
     "say": {"kind": "say", "text": "The title field is open."},
-    "finish": {"kind": "finish", "text": "The title is Agenda."},
+    "finish": {
+        "kind": "finish",
+        "plan": [dict(GOAL[0], done=True)],
+        "text": "The title is Agenda.",
+    },
     "ask": {"kind": "ask", "text": "Which title should I use?", "choices": ["Draft", "Agenda"]},
     "submit_ab": {"kind": "submit", "plan": GOAL, "actions": [ACTION_A, ACTION_B]},
     "submit_a": {"kind": "submit", "plan": GOAL, "actions": [ACTION_A]},
@@ -252,15 +256,9 @@ class FakeConversation:
     def add_answer(self, instruction, question_id):
         self.add_user(instruction.text, question_id)
 
-    def add_reply(self, reply):
+    def add_reply(self, reply, state=None):
         self.replies.append(reply.text)
         self.version += 1
-
-    def fork(self):
-        forked = FakeConversation()
-        forked.users = list(self.users)
-        forked.version = self.version
-        return forked
 
     def messages(self, state, jpeg):
         self.states.append(state)
@@ -527,6 +525,7 @@ async def test_a_refused_edit_never_runs_an_accepted_step_twice(h):
 
 @scenario
 async def test_a_model_stop_batch_stops_the_batch_and_keeps_the_task(h):
+    h.desktop.show(True, pending=("x",))
     h.task.send(instruction("Write a title"), None)
     await h.reply(1, "stop_batch")
     await h.model_called(2)
@@ -648,7 +647,6 @@ async def test_an_ended_step_leaves_and_new_steps_come_last(h):
     )
 
     h.desktop.show(running=True, pending=("s1", "s2"), steps=later)
-    await h.reply(2, "continue")
     await h.until(lambda: len([e for e in h.events if e.kind == "steps"]) == 2, "second steps")
 
     assert [e for e in h.events if e.kind == "steps"][1].steps == later
@@ -1032,7 +1030,11 @@ def test_the_agent_repairs_a_held_batch_over_the_real_desktop_and_player(monkeyp
         factory.made[0].ends_with = PointerHow.COMPLETE
         await h.reply(3, "edit_a")
         await h.model_called(4)
-        await h.reply(4, "finish")
+        await h.until(
+            lambda: "b type 'Draft': done" in h.model.requests[-1][-1]["content"][0]["text"],
+            "final screen",
+        )
+        h.model.waiting[-1].set_result(text_of("finish"))
         await h.finished()
         return h
 
@@ -1045,16 +1047,13 @@ def test_the_agent_repairs_a_held_batch_over_the_real_desktop_and_player(monkeyp
 
 
 @scenario
-async def test_an_edit_of_new_ids_after_the_batch_ended_is_handed_to_the_desktop(h):
+async def test_an_edit_of_new_ids_after_the_batch_ended_is_refused(h):
     h.desktop.show(running=False)
     h.task.send(instruction("Draw a diagram"), None)
     await h.reply(1, "edit_b")
-    await h.until(lambda: h.desktop.applied(), "apply")
-
-    applied = h.desktop.applied()[0]
-    assert applied.kind == "edit"
-    assert [a.id for a in applied.set_] == ["b"]
-    assert not any("Nothing was sent" in state for state in h.conversation.states)
+    await h.model_called(2)
+    assert h.desktop.applied() == []
+    assert "ended" in h.conversation.states[1]
 
 
 @scenario
@@ -1078,7 +1077,7 @@ async def test_a_correction_starts_the_next_request_before_the_old_reply_arrives
     h.task.send(instruction("Actually green"), None)
     await h.model_called(2)
 
-    assert h.model.cancelled == 1
+    assert h.model.cancelled == 0
     assert h.conversation.user_counts == [1, 2]
     assert h.conversation.users == [("Make it blue", None), ("Actually green", None)]
 
@@ -1090,7 +1089,7 @@ async def test_a_correction_starts_the_next_request_before_the_old_reply_arrives
 
 
 @scenario
-async def test_a_reply_ready_when_the_correction_arrives_never_reaches_the_conversation(h):
+async def test_a_reply_ready_when_the_correction_arrives_reaches_the_conversation(h):
     h.task.send(instruction("Make it blue"), None)
     await h.model_called(1)
     h.model.release(text_of("submit_ab"))
@@ -1098,8 +1097,8 @@ async def test_a_reply_ready_when_the_correction_arrives_never_reaches_the_conve
     await h.model_called(2)
     await asyncio.sleep(0.02)
 
-    assert h.conversation.replies == []
-    assert h.desktop.applied() == []
+    assert h.conversation.replies == [text_of("submit_ab")]
+    assert h.desktop.applied() == [reply_of("submit_ab")]
     assert h.conversation.user_counts[-1] == 2
 
 
@@ -1135,7 +1134,7 @@ async def test_instructions_reach_the_conversation_in_the_order_they_were_sent(h
 
 
 @scenario
-async def test_results_of_a_cancelled_decision_reach_the_next_state(h):
+async def test_results_of_a_concurrent_decision_reach_the_next_state(h):
     h.desktop.show(running=True, pending=("x",), results=("a: done",))
     h.task.send(instruction("Make it blue"), None)
     await h.model_called(1)
@@ -1147,7 +1146,7 @@ async def test_results_of_a_cancelled_decision_reach_the_next_state(h):
 
 
 @scenario
-async def test_results_survive_two_cancelled_decisions_in_a_row(h):
+async def test_results_survive_two_concurrent_decisions_in_a_row(h):
     h.desktop.show(running=True, pending=("x",), results=("a: done",), refusals=("b: late",))
     h.task.send(instruction("One"), None)
     await h.model_called(1)
@@ -1165,7 +1164,7 @@ async def test_results_survive_two_cancelled_decisions_in_a_row(h):
 
 
 @scenario
-async def test_notes_of_a_cancelled_decision_reach_the_next_state(h):
+async def test_notes_of_a_concurrent_decision_reach_the_next_state(h):
     h.task.send(instruction("Write a title"), None)
     await h.reply(1, "continue")
     await h.model_called(2)
@@ -1271,11 +1270,11 @@ async def test_a_revision_while_a_question_is_open_does_not_answer_it(h):
     await asyncio.sleep(0.02)
 
     assert not any(e.kind == "answer_accepted" for e in h.events)
-    assert len(h.model.requests) == 1
+    assert len(h.model.requests) == 2
 
     h.task.send(Instruction("i-3", "Agenda", None), question.question_id)
-    await h.model_called(2)
-    request = json.dumps(h.model.requests[1])
+    await h.model_called(3)
+    request = json.dumps(h.model.requests[2])
 
     assert 'I said \\"Write a title\\", not \\"Write a tidal\\"' in request
     assert "Answer to your question: Agenda" in request
@@ -1401,7 +1400,7 @@ async def test_a_task_records_routing_replies_actions_and_events(h):
 
 
 @scenario
-async def test_batch_end_replaces_a_progress_check_with_final_results(h):
+async def test_batch_end_overlaps_a_progress_check_with_final_results(h):
     h.task.send(instruction("Draw"), None)
     await h.reply(1, "submit_ab")
     await h.event("acting")
@@ -1409,8 +1408,7 @@ async def test_batch_end_replaces_a_progress_check_with_final_results(h):
     await h.model_called(2)
     h.desktop.show(False, results=("b done",))
     await h.model_called(3)
-    assert h.model.cancelled == 1
-    assert h.desktop.waits[-1] == 0
+    assert h.model.cancelled == 0
     assert h.conversation.states[-1].count("a done") == 1
     assert h.conversation.states[-1].count("b done") == 1
     assert h.conversation.replies == [text_of("submit_ab")]
@@ -1419,7 +1417,7 @@ async def test_batch_end_replaces_a_progress_check_with_final_results(h):
 
 
 @scenario
-async def test_batch_end_keeps_a_user_correction(h):
+async def test_batch_end_verifies_the_correction_and_drops_stale_progress(h):
     h.task.send(instruction("Draw"), None)
     await h.reply(1, "submit_ab")
     await h.event("acting")
@@ -1427,7 +1425,9 @@ async def test_batch_end_keeps_a_user_correction(h):
     await h.model_called(2)
     h.desktop.show(False, results=("done",))
     h.model.release(text_of("say"))
-    await h.event("say")
+    await h.model_called(3)
+    assert h.conversation.user_counts[-1] == 2
+    assert not any(e.kind == "say" for e in h.events)
 
 
 def open_array(name):
@@ -1569,11 +1569,10 @@ async def test_a_final_reply_that_changes_a_streamed_action_is_told_the_streamed
     await h.model.on_texts[0](open_array("submit_a"))
     changed = {**ACTION_A, "instruction": "Click the body"}
     h.model.release(json.dumps({"kind": "submit", "plan": GOAL, "actions": [changed, ACTION_B]}))
-    await h.event("acting")
     h.desktop.show(running=True, pending=("a", "b"), results=("a done",))
     await h.model_called(2)
 
-    assert h.desktop.streamed() == [("submit_actions", ["a"]), ("append_actions", ["b"])]
+    assert h.desktop.streamed() == [("submit_actions", ["a"])]
     assert "changed them: a" in h.conversation.states[1]
 
 

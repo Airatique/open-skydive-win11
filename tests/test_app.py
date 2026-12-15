@@ -1786,7 +1786,7 @@ def test_stop_during_a_pending_model_call_stops_the_batch_and_closes_the_desktop
     assert "never shown" not in stack.notices()
 
 
-FINISH = {"kind": "finish", "text": "All done."}
+FINISH = {"kind": "finish", "text": "All done.", "plan": [dict(SUBMIT_DRAFT["plan"][0], done=True)]}
 
 
 def test_a_second_task_sends_the_first_tasks_messages_to_the_model(build_stack, qtbot):

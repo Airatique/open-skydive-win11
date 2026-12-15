@@ -340,3 +340,18 @@ def array_tokens(text: str, start: int) -> Iterator[tuple[re.Match[str], int]]:
             return
         yield token, depth
         depth += max(NESTING.get(token.group(), 0), 0)
+
+
+def streamed_submit(text: str) -> Submit | None:
+    start = actions_start(text)
+    if start is None:
+        return None
+    objects = closed_objects(text)
+    if not objects:
+        return None
+    end = text.index(objects[-1], start) + len(objects[-1])
+    try:
+        reply = parse_reply(text[:end] + "]}")
+    except ReplyError:
+        return None
+    return reply if isinstance(reply, Submit) and reply.plan else None

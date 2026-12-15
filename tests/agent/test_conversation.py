@@ -107,7 +107,7 @@ def test_only_the_newest_user_message_has_an_image():
     conversation = make_conversation()
     conversation.add_user("start", None)
     conversation.messages("old state", JPEG)
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
+    conversation.add_reply(ModelReply('{"kind": "continue"}', ()), "old state")
     conversation.add_user("change it", None)
 
     messages = conversation.messages("new state", NEWER_JPEG)
@@ -121,9 +121,9 @@ def test_step_result_shown_in_turn_one_is_still_in_history_in_turn_three():
     conversation = make_conversation()
     conversation.add_user("start", None)
     conversation.messages("a failed: impossible", JPEG)
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
+    conversation.add_reply(ModelReply('{"kind": "continue"}', ()), "a failed: impossible")
     conversation.messages("batch running", JPEG)
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
+    conversation.add_reply(ModelReply('{"kind": "continue"}', ()), "batch running")
 
     messages = conversation.messages("batch idle", NEWER_JPEG)
 
@@ -320,84 +320,6 @@ def test_blank_instruction_text_is_rejected():
         conversation.add_instruction(make_instruction("i-1", " "))
 
 
-def test_fork_starts_with_the_same_messages():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "draw a box"))
-    conversation.messages("old state", JPEG)
-
-    fork = conversation.fork()
-
-    assert fork.messages("old state", JPEG) == conversation.messages("old state", JPEG)
-
-
-def test_changes_to_the_fork_never_reach_the_original():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "draw a box"))
-    before = conversation.messages("state", JPEG)
-    version = conversation.version
-    fork = conversation.fork()
-
-    fork.add_reply(ModelReply('{"kind": "continue"}', ()))
-    fork.add_user("make it red", None)
-    fork.add_instruction(make_instruction("i-2", "make it blue", "i-1"))
-    fork.messages("fork state", NEWER_JPEG)
-
-    assert conversation.version == version
-    assert conversation.messages("state", JPEG) == before
-
-
-def test_changes_to_the_original_never_reach_the_fork():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "draw a box"))
-    fork = conversation.fork()
-    before = fork.messages("state", JPEG)
-    version = fork.version
-
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
-    conversation.add_user("make it red", None)
-    conversation.add_instruction(make_instruction("i-2", "make it blue", "i-1"))
-    conversation.messages("other state", NEWER_JPEG)
-
-    assert fork.version == version
-    assert fork.messages("state", JPEG) == before
-
-
-def test_shown_state_is_not_shared_between_fork_and_original():
-    conversation = make_conversation()
-    conversation.add_user("start", None)
-    conversation.messages("original state", JPEG)
-    fork = conversation.fork()
-    fork.messages("fork state", JPEG)
-
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
-    fork.add_reply(ModelReply('{"kind": "continue"}', ()))
-
-    original_history = "".join(text_of(m) for m in conversation.messages("next", JPEG)[:-1])
-    fork_history = "".join(text_of(m) for m in fork.messages("next", JPEG)[:-1])
-    assert "original state" in original_history
-    assert "fork state" not in original_history
-    assert "fork state" in fork_history
-    assert "original state" not in fork_history
-
-
-def test_fork_keeps_the_stored_text_of_instructions():
-    conversation = make_conversation()
-    conversation.add_instruction(make_instruction("i-1", "make them clean"))
-    fork = conversation.fork()
-
-    fork.add_instruction(make_instruction("i-2", "make them green", "i-1"))
-    conversation.add_instruction(make_instruction("i-3", "make them gray", "i-1"))
-
-    assert 'I said "make them gray", not "make them clean".' in text_of(
-        conversation.messages("s", JPEG)[-1]
-    )
-    assert 'I said "make them green", not "make them clean".' in text_of(
-        fork.messages("s", JPEG)[-1]
-    )
-    fork.add_instruction(make_instruction("i-3", "make them red", "i-1"))
-    assert 'I said "make them red", not "make them green".' in text_of(fork.messages("s", JPEG)[-1])
-
-
 def test_version_changes_on_each_added_turn():
     conversation = make_conversation()
     seen = [conversation.version]
@@ -425,16 +347,6 @@ def test_version_does_not_change_on_messages():
     assert conversation.version == version
 
 
-def test_fork_starts_with_the_version_of_its_original():
-    conversation = make_conversation()
-    conversation.add_user("one", None)
-    conversation.add_reply(ModelReply('{"kind": "continue"}', ()))
-
-    fork = conversation.fork()
-
-    assert fork.version == conversation.version
-
-
 def test_reply_reasoning_items_come_before_that_reply_unchanged():
     conversation = make_conversation()
     conversation.add_user("start", None)
@@ -444,9 +356,9 @@ def test_reply_reasoning_items_come_before_that_reply_unchanged():
         {"type": "reasoning", "id": "rs_3", "summary": [], "encrypted_content": "opaque-3"},
     )
     conversation.messages("state a", JPEG)
-    conversation.add_reply(ModelReply('{"kind": "continue"}', first))
+    conversation.add_reply(ModelReply('{"kind": "continue"}', first), "state a")
     conversation.messages("state b", JPEG)
-    conversation.add_reply(ModelReply('{"kind": "continue"}', second))
+    conversation.add_reply(ModelReply('{"kind": "continue"}', second), "state b")
 
     messages = conversation.messages("state c", NEWER_JPEG)
 
@@ -537,7 +449,7 @@ def test_repeated_compression_preserves_new_turns_and_corrections():
     assert prefix is not None
     assert "Two red circles" in prefix[0].text
     conversation.compress(prefix, "Three circles")
-    history = str(conversation.fork().messages("idle", JPEG))
+    history = str(conversation.messages("idle", JPEG))
     assert "Two red circles" not in history
     assert "Three circles" in history
     assert "Paint blue" in history
