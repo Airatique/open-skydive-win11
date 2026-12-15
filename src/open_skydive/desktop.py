@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import math
 import threading
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -48,6 +50,7 @@ from dexter_client import (
     Wait,
     open_session,
 )
+from PIL import Image, ImageChops
 from pydantic import BaseModel
 from vla_client.screen import WindowInfo
 from vla_client.session import EndRule, LinkLoss, Phase, PointerEnd, PointerHow, SessionState
@@ -68,6 +71,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 GATE_POLL_S = 0.05
+WAIT_POLL_S = 0.1
+SCREEN_NOISE = 24
+SCREEN_CHANGE_SHARE = 0.01
 BATCH_ENDED_DURING_CHECK = "The batch ended during the check. Verify the current screen."
 TYPING_HOLD = "the user typing"
 QUESTION_HOLD = "an answer to the question"
@@ -265,10 +271,32 @@ class HeldKey(Key):
 @dataclass(frozen=True)
 class HeldWait(Wait):
     hold: ActionHold = field(kw_only=True, compare=False, repr=False)
+    still_s: float = field(kw_only=True)
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
-        super().run(controls, stopped)
+        deadline = time.monotonic() + self.seconds
+        last = controls.session.frame(None)
+        changed_at = None
+        while not stopped.wait(min(WAIT_POLL_S, max(0.0, deadline - time.monotonic()))):
+            now = time.monotonic()
+            if now >= deadline:
+                return
+            frame = controls.session.frame(None)
+            if screen_changed(last, frame):
+                last, changed_at = frame, now
+            elif changed_at is not None and now - changed_at >= self.still_s:
+                return
+
+
+def screen_changed(before: bytes, after: bytes) -> bool:
+    if before == after:
+        return False
+    first = Image.open(io.BytesIO(before)).convert("L")
+    second = Image.open(io.BytesIO(after)).convert("L")
+    difference = ImageChops.difference(first, second)
+    changed = sum(difference.histogram()[SCREEN_NOISE + 1 :])
+    return changed > SCREEN_CHANGE_SHARE * difference.width * difference.height
 
 
 class ApprovalStale(Exception):
@@ -544,7 +572,9 @@ class Desktop:
         idle_timeout_s: float,
         pointer_retries: int,
         idle_replays: int,
+        wait_still_s: float,
     ) -> None:
+        self.wait_still_s = wait_still_s
         self.pointer_retries = pointer_retries
         self.idle_replays = idle_replays
         self.pointer_timeout_s = pointer_timeout_s
@@ -932,7 +962,9 @@ ACTIONS = {
     ),
     "type": lambda r, f, d, desktop: HeldType(r.text, id=r.id, hold=desktop.holds),
     "press_key": lambda r, f, d, desktop: HeldKey(known_keys(r.keys), id=r.id, hold=desktop.holds),
-    "wait": lambda r, f, d, desktop: HeldWait(r.seconds, id=r.id, hold=desktop.holds),
+    "wait": lambda r, f, d, desktop: HeldWait(
+        r.seconds, id=r.id, hold=desktop.holds, still_s=desktop.wait_still_s
+    ),
     "confirm": lambda r, f, d, desktop: ConfirmedAction(
         r.question,
         describe_action(r.action),

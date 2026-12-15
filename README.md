@@ -76,6 +76,7 @@ Set `DEXTER_SERVER_URL` to `ws://127.0.0.1:8765/ws` to use this server. The MLX 
 - `DEXTER_POINTER_TIMEOUT_S` limits each pointer attempt to two seconds by default. `DEXTER_IDLE_TIMEOUT_S` stops it when half a second passes after the model's first answer without a press or scroll. The time the server takes to give that first answer does not count.
 - `DEXTER_POINTER_RETRIES` allows four retries after a timeout with no press or scroll.
 - `DEXTER_IDLE_REPLAYS` allows three retries when Dexter reports completion without a press or scroll. 
+- `WAIT_STILL_S` ends a planner's wait early once the screen has changed and then stayed still for one second by default. If the screen never changes, the wait runs its full time.
 - `MODEL_RETRIES` is how many times a failed model request is sent again.
 - `MAX_MODEL_CALLS` is how many model requests can run at once. The default is 2.
 - `SPEECH_BACKEND` picks the speech recognizer: `parakeet`, `gigaam` or `whisper`. The default is `parakeet`. See [Speech backends](#speech-backends).
