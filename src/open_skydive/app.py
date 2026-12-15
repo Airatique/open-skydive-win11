@@ -809,6 +809,7 @@ def main() -> None:
                 settings.dexter_idle_timeout_s,
                 settings.dexter_pointer_retries,
                 settings.dexter_idle_replays,
+                settings.wait_still_s,
             ),
             model,
             app.conversation,
