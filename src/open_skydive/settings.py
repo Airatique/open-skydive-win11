@@ -57,26 +57,25 @@ class Settings(BaseSettings):
     compact_tokens: PositiveInt = 150_000
     keep_turns: PositiveInt = 4
     model_retries: NonNegativeInt = 2
-    max_task_s: PositiveInt = 1200
     openai_model: str
-    openai_model_params: dict[str, Any]
-    dexter_server_url: str
+    openai_model_params: dict[str, Any] = {}
+    dexter_server_url: str = "ws://127.0.0.1:8765/ws"
     dexter_pointer_retries: int = Field(4, ge=0)
     dexter_idle_replays: int = Field(3, ge=0)
-    dexter_idle_timeout_s: float = Field(1.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
-    dexter_pointer_timeout_s: float = Field(3.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
+    dexter_idle_timeout_s: float = Field(0.5, gt=0, le=MAX_POINTER_TIMEOUT_S)
+    dexter_pointer_timeout_s: float = Field(2.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
     dexter_api_key: SecretStr | None = None
-    speech_model: str
-    listen_shortcut: str
-    snapshot_interval_ms: PositiveInt
-    pause_snapshot_ms: PositiveInt
-    correction_pause_ms: PositiveInt
-    complete_pause_ms: PositiveInt
-    uncertain_pause_ms: PositiveInt
-    end_pause_ms: PositiveInt
-    observe_wait_ms: PositiveInt
-    sessions_dir: Path
-    session_idle_s: PositiveInt
+    speech_model: str = "mlx-community/parakeet-tdt-0.6b-v2"
+    listen_shortcut: str = "alt_r"
+    snapshot_interval_ms: PositiveInt = 300
+    pause_snapshot_ms: PositiveInt = 90
+    correction_pause_ms: PositiveInt = 150
+    complete_pause_ms: PositiveInt = 200
+    uncertain_pause_ms: PositiveInt = 400
+    end_pause_ms: PositiveInt = 700
+    observe_wait_ms: PositiveInt = 50
+    sessions_dir: Path = Path("tmp/sessions")
+    session_idle_s: PositiveInt = 300
 
     @property
     def timings(self) -> Timings:

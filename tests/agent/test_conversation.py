@@ -1,8 +1,10 @@
 import base64
 import threading
+from datetime import date
 
 import pytest
 
+import open_skydive.agent.conversation as conversation_module
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.model import ModelReply
 
@@ -453,3 +455,17 @@ def test_repeated_compression_preserves_new_turns_and_corrections():
     assert "Two red circles" not in history
     assert "Three circles" in history
     assert "Paint blue" in history
+
+
+def test_the_system_message_carries_the_date_of_each_request(monkeypatch):
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return date(2031, 2, 3)
+
+    conversation = make_conversation()
+    monkeypatch.setattr(conversation_module, "date", Day)
+
+    system = conversation.messages("state", JPEG)[0]["content"]
+
+    assert "Today's date is 2031-02-03." in system

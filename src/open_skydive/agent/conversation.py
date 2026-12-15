@@ -2,6 +2,7 @@ import base64
 import json
 import threading
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
 from open_skydive.agent.model import ModelReply
@@ -35,7 +36,8 @@ class Conversation:
     def __init__(
         self, prompt: str, schema: dict, *, compact_tokens: int | None = None, keep_turns: int = 1
     ) -> None:
-        self._system = f"{prompt}\n\nReply schema:\n{json.dumps(schema, separators=(',', ':'))}"
+        self._prompt = prompt
+        self._schema_text = json.dumps(schema, separators=(",", ":"))
         self.pending_summary: tuple[Turn, ...] | None = None
         self._compact_tokens = compact_tokens
         self._keep_turns = keep_turns
@@ -139,11 +141,15 @@ class Conversation:
             ]
             self._version += 1
 
+    def _system_text(self) -> str:
+        today = date.today().isoformat()
+        return f"{self._prompt}\n\nToday's date is {today}.\n\nReply schema:\n{self._schema_text}"
+
     def messages(self, state: str, jpeg: bytes) -> list[dict]:
         with self._lock:
             if not jpeg:
                 raise ValueError("jpeg must not be empty")
-            messages = [{"role": "system", "content": self._system}]
+            messages = [{"role": "system", "content": self._system_text()}]
             for turn in self._turns:
                 messages.extend(turn.reasoning)
                 messages.append({"role": turn.role, "content": turn.text})

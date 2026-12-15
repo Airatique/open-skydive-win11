@@ -7,11 +7,12 @@ from pydantic import ValidationError
 
 from open_skydive.settings import Settings, SettingsError, Timings
 
-FIELD_ENV_NAMES = (
-    "OPENAI_BASE_URL",
-    "OPENAI_API_KEY",
-    "OPENAI_MODEL",
+REQUIRED_ENV_NAMES = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
+OPTIONAL_ENV_NAMES = (
     "OPENAI_MODEL_PARAMS",
+    "COMPACT_TOKENS",
+    "KEEP_TURNS",
+    "MODEL_RETRIES",
     "DEXTER_SERVER_URL",
     "DEXTER_POINTER_TIMEOUT_S",
     "DEXTER_IDLE_TIMEOUT_S",
@@ -30,7 +31,7 @@ FIELD_ENV_NAMES = (
     "SESSIONS_DIR",
     "SESSION_IDLE_S",
 )
-OPTIONAL_ENV_NAMES = ("MODEL_RETRIES", "MAX_TASK_S")
+ENV_EXAMPLE = Path(__file__).parents[1] / ".env.example"
 TIMING_ENV = {
     "SNAPSHOT_INTERVAL_MS": "300",
     "PAUSE_SNAPSHOT_MS": "90",
@@ -46,7 +47,7 @@ SECRET = "sk-test-secret-value"
 
 @pytest.fixture
 def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
-    for name in (*FIELD_ENV_NAMES, *OPTIONAL_ENV_NAMES):
+    for name in (*REQUIRED_ENV_NAMES, *OPTIONAL_ENV_NAMES):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
     return monkeypatch
@@ -76,8 +77,8 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.openai_model == "gpt-test"
     assert settings.openai_model_params == {}
     assert settings.dexter_server_url == "ws://127.0.0.1:8765/ws"
-    assert settings.dexter_pointer_timeout_s == 3.0
-    assert settings.dexter_idle_timeout_s == 1.0
+    assert settings.dexter_pointer_timeout_s == 2.0
+    assert settings.dexter_idle_timeout_s == 0.5
     assert settings.dexter_pointer_retries == 4
     assert settings.dexter_idle_replays == 3
     assert settings.dexter_api_key is not None
@@ -86,37 +87,20 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.listen_shortcut == "alt_r"
 
 
-def test_retry_and_time_limit_settings_have_the_example_values(valid_env: pytest.MonkeyPatch):
-    settings = Settings.load()
-
-    assert settings.model_retries == 2
-    assert settings.max_task_s == 1200
+def test_the_retry_setting_has_the_example_value(valid_env: pytest.MonkeyPatch):
+    assert Settings.load().model_retries == 2
 
 
-def test_retry_and_time_limit_settings_are_read(valid_env: pytest.MonkeyPatch):
+def test_the_retry_setting_is_read(valid_env: pytest.MonkeyPatch):
     valid_env.setenv("MODEL_RETRIES", "0")
-    valid_env.setenv("MAX_TASK_S", "60")
 
-    settings = Settings.load()
-
-    assert settings.model_retries == 0
-    assert settings.max_task_s == 60
+    assert Settings.load().model_retries == 0
 
 
 def test_a_negative_retry_count_is_rejected(valid_env: pytest.MonkeyPatch):
     valid_env.setenv("MODEL_RETRIES", "-1")
 
     with pytest.raises(SettingsError, match="model_retries"):
-        Settings.load()
-
-
-@pytest.mark.parametrize("value", ["0", "-5", "soon"])
-def test_a_task_time_limit_that_is_not_positive_is_rejected(
-    valid_env: pytest.MonkeyPatch, value: str
-):
-    valid_env.setenv("MAX_TASK_S", value)
-
-    with pytest.raises(SettingsError, match="max_task_s"):
         Settings.load()
 
 
@@ -224,26 +208,30 @@ def test_settings_are_frozen(valid_env: pytest.MonkeyPatch):
         settings.openai_model = "other"
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        name
-        for name in FIELD_ENV_NAMES
-        if name
-        not in {
-            "DEXTER_API_KEY",
-            "DEXTER_POINTER_TIMEOUT_S",
-            "DEXTER_IDLE_TIMEOUT_S",
-            "DEXTER_POINTER_RETRIES",
-            "DEXTER_IDLE_REPLAYS",
-        }
-    ],
-)
-def test_missing_required_fields_are_rejected(valid_env: pytest.MonkeyPatch, name: str):
+@pytest.mark.parametrize("name", REQUIRED_ENV_NAMES)
+def test_the_endpoint_key_and_model_are_required(valid_env: pytest.MonkeyPatch, name: str):
     valid_env.delenv(name)
 
     with pytest.raises(SettingsError, match=name.lower()):
         Settings.load()
+
+
+def test_code_defaults_match_the_env_example(clean_env: pytest.MonkeyPatch, tmp_path: Path):
+    for name in REQUIRED_ENV_NAMES:
+        clean_env.setenv(name, "https://api.example.com/v1" if name == "OPENAI_BASE_URL" else "x")
+    defaults = Settings.load()
+    (tmp_path / ".env").write_text(ENV_EXAMPLE.read_text())
+
+    from_example = Settings.load()
+
+    assert from_example == defaults
+
+
+def test_every_optional_setting_has_a_code_default():
+    required = {name for name, field in Settings.model_fields.items() if field.is_required()}
+
+    assert required == {name.lower() for name in REQUIRED_ENV_NAMES}
+    assert {name.lower() for name in OPTIONAL_ENV_NAMES} == set(Settings.model_fields) - required
 
 
 @pytest.mark.parametrize("reserved", ["model", "input", "store", "include", "text"])
@@ -274,7 +262,7 @@ def test_invalid_openai_base_url_is_rejected(valid_env: pytest.MonkeyPatch, url:
 
 
 @pytest.mark.parametrize(
-    "url", ["http://127.0.0.1:8765/ws", "127.0.0.1:8765", "ws://", "wss:///ws", ""]
+    "url", ["http://127.0.0.1:8765/ws", "127.0.0.1:8765", "ws://", "wss:///ws"]
 )
 def test_invalid_dexter_server_url_is_rejected(valid_env: pytest.MonkeyPatch, url: str):
     valid_env.setenv("DEXTER_SERVER_URL", url)
@@ -338,11 +326,10 @@ def test_a_blank_speech_model_is_rejected(valid_env: pytest.MonkeyPatch):
         Settings.load()
 
 
-def test_an_unset_speech_model_is_rejected(valid_env: pytest.MonkeyPatch):
+def test_an_unset_speech_model_uses_the_default(valid_env: pytest.MonkeyPatch):
     valid_env.delenv("SPEECH_MODEL")
 
-    with pytest.raises(SettingsError, match="speech_model"):
-        Settings.load()
+    assert Settings.load().speech_model == "mlx-community/parakeet-tdt-0.6b-v2"
 
 
 def test_pointer_timeout_is_configurable_and_positive(valid_env):
