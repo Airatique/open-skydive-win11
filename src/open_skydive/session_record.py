@@ -8,6 +8,7 @@ import threading
 import time
 import wave
 from collections.abc import Callable
+from contextvars import ContextVar
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,12 @@ class EventKind(StrEnum):
     MODEL_REPLY = "model_reply"
     MODEL_ERROR = "model_error"
     MODEL_CANCELLED = "model_cancelled"
-    REQUEST_DROPPED = "request_dropped"
+    CALL_STARTED = "call_started"
+    FIRST_ACTION = "first_action"
+    PROPOSAL = "proposal"
+    PLAN_CHANGED = "plan_changed"
+    ACTION_PROGRESS = "action_progress"
+    SCREEN_VERIFIED = "screen_verified"
     REPLY_PARSED = "reply_parsed"
     REPLY_INVALID = "reply_invalid"
     REPLY_REFUSED = "reply_refused"
@@ -110,13 +116,16 @@ class SessionRecord:
             write_json_atomically(self.folder / SUMMARY_FILE, self._summary)
 
 
+call_fields: ContextVar[dict] = ContextVar("call_fields")
+
+
 @dataclasses.dataclass(frozen=True)
 class TaskRecord:
     session: SessionRecord
     task_id: str
 
     def event(self, kind: EventKind, **fields: Any) -> None:
-        self.session.event(kind, task=self.task_id, **fields)
+        self.session.event(kind, task=self.task_id, **(call_fields.get({}) | fields))
 
     def image(self, jpeg: bytes) -> str:
         return self.session.image(jpeg)

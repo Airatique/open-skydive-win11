@@ -31,7 +31,7 @@ from open_skydive.agent.reply import (
     streamed_submit,
 )
 from open_skydive.desktop import ActionRefused, ApprovalStale
-from open_skydive.session_record import EventKind
+from open_skydive.session_record import EventKind, call_fields
 
 if TYPE_CHECKING:
     from open_skydive.agent.conversation import Conversation, Turn
@@ -131,6 +131,13 @@ class _Call:
     result: ModelReply | None = None
     future: asyncio.Task[None] | None = None
 
+    resolution: Resolution = Resolution.REFUSED
+    first_action: bool = False
+
+    @property
+    def fields(self) -> dict:
+        return {"call_id": self.id, "instruction_seq": self.seq}
+
     @property
     def checking(self) -> bool:
         return self.observation.running
@@ -185,6 +192,7 @@ class Task:
         self._accepted: list[_Message] = []
         self._instructions: list[Instruction] = []
         self._plan = Plan()
+        self._origins: dict[str, dict] = {}
         self._conflicts: list[Conflict] = []
         self._running = False
         self._ended_batch = False
@@ -311,6 +319,12 @@ class Task:
         finally:
             watcher.cancel()
             futures = [c.future for c in self._calls.values() if c.future is not None]
+            for call in self._calls.values():
+                self._record.event(
+                    EventKind.PROPOSAL,
+                    **call.fields,
+                    decision="stopped" if self._stopped.is_set() else "closed",
+                )
             for future in futures:
                 future.cancel()
             await asyncio.gather(watcher, *futures, return_exceptions=True)
@@ -351,11 +365,24 @@ class Task:
         observation = await self._call(self._desktop.observe, wait)
         self._refresh = False
         self._record_observation(observation)
+        self._track_progress(await self._call(self._desktop.board))
         self._track_confirm(observation)
         self._carried.extend(report_lines(observation))
         self._ended_batch = self._running and not observation.running and not observation.held
         self._running = observation.running
         return observation
+
+    def _track_progress(self, steps: tuple[BatchStep, ...]) -> None:
+        for step in steps:
+            if step.id not in self._origins or self._plan.progress[step.id] == step.state:
+                continue
+            self._plan.progress[step.id] = step.state
+            self._record.event(
+                EventKind.ACTION_PROGRESS,
+                **self._origins[step.id],
+                action_id=step.id,
+                state=step.state,
+            )
 
     def _can_reconcile(self) -> bool:
         return (
@@ -426,6 +453,12 @@ class Task:
         self._reported = call.feedback
         self._calls[call.id] = call
         self._emit(TaskEvent("thinking", "Thinking"))
+        self._record.event(
+            EventKind.CALL_STARTED,
+            **call.fields,
+            base_revision=call.base.revision,
+            conflicts=[c.call_id for c in conflicts or []],
+        )
         call.future = asyncio.create_task(self._request(call))
 
     async def _request(self, call: _Call) -> None:
@@ -438,6 +471,7 @@ class Task:
             self._inbox_signal.set()
             await event.handled.wait()
 
+        call_fields.set(call.fields)
         purpose = Purpose.RECONCILE if call.conflicts else Purpose.TURN
         handler = None if call.checking or call.observation.held else receive
         try:
@@ -454,19 +488,30 @@ class Task:
             finally:
                 event.handled.set()
             return
+        await self._complete(call, observation)
+
+    async def _complete(self, call: _Call, observation: Observation) -> None:
         del self._calls[call.id]
         assert call.future is not None
         try:
             await call.future
             assert call.result is not None
             await self._decide(call, call.result, observation)
-        except ModelError:
+        except ModelError as error:
+            self._record.event(EventKind.REPLY_REFUSED, **call.fields, note=str(error))
             if call.seq == len(self._instructions) and not self._input_pending():
                 raise
         except (ActionRefused, ReplyError) as exc:
-            self._refuse_reply(str(exc))
+            self._refuse_reply(call, str(exc))
         except StaleFrame:
-            self._refuse_reply(STALE_FRAME_NOTE)
+            self._refuse_reply(call, STALE_FRAME_NOTE)
+        finally:
+            self._record.event(
+                EventKind.PROPOSAL,
+                **call.fields,
+                decision=call.resolution,
+                revision=self._plan.revision,
+            )
 
     def _record_observation(self, observation: Observation) -> None:
         fields = observation_fields(observation)
@@ -479,15 +524,22 @@ class Task:
         try:
             reply = parse_reply(result.text)
         except ReplyError as exc:
-            self._record.event(EventKind.REPLY_INVALID, error=str(exc), text=result.text)
+            self._record.event(
+                EventKind.REPLY_INVALID, **call.fields, error=str(exc), text=result.text
+            )
             self._emit(TaskEvent("error", f"The model sent an invalid reply: {exc}"))
             raise ReplyError(f"Your last reply was invalid: {exc}") from exc
         self._record.event(
-            EventKind.REPLY_PARSED, reply=reply.model_dump(mode="json", by_alias=True)
+            EventKind.REPLY_PARSED,
+            **call.fields,
+            reply=reply.model_dump(mode="json", by_alias=True),
         )
+        self._first_action(call, reply)
         if call.failure:
             raise ActionRefused(call.failure)
-        if self._resolution(call, reply, current) != Resolution.ACCEPT:
+        resolution = self._resolution(call, reply, current)
+        if resolution != Resolution.ACCEPT:
+            call.resolution = resolution
             return
         await self._call(self._desktop.look, reply.look, call.observation)
         if isinstance(reply, Submit | Edit):
@@ -495,11 +547,32 @@ class Task:
         else:
             await self._control(call, reply, current)
         if not call.taken:
-            self._plan.accept(reply, call.base, call.seq)
+            self._commit_plan(call, reply)
+        call.resolution = Resolution.ACCEPT
         count = max(0, call.feedback - self._consumed)
         del self._carried[:count]
         self._consumed += count
         self._add_reply(result, call.state)
+
+    def _commit_plan(self, call: _Call, reply: Reply) -> None:
+        self._plan.accept(reply, call.base, call.seq)
+        for action in proposed_actions(reply):
+            self._origins[action.id] = call.fields
+        self._record.event(
+            EventKind.PLAN_CHANGED,
+            **call.fields,
+            revision=self._plan.revision,
+            items=[item.model_dump() for item in self._plan.items.values()],
+        )
+        if isinstance(reply, Finish):
+            self._record.event(EventKind.SCREEN_VERIFIED, **call.fields)
+
+    def _first_action(self, call: _Call, reply: Reply) -> None:
+        if proposed_actions(reply) and not call.first_action:
+            call.first_action = True
+            self._record.event(
+                EventKind.FIRST_ACTION, **call.fields, action_id=proposed_actions(reply)[0].id
+            )
 
     def _resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
         if self._question is not None or call.base.batch < self._plan.closed_batch:
@@ -549,8 +622,8 @@ class Task:
             self._plan.close_batch()
         self._owes_turn = True
 
-    def _refuse_reply(self, note: str) -> None:
-        self._record.event(EventKind.REPLY_REFUSED, note=note)
+    def _refuse_reply(self, call: _Call, note: str) -> None:
+        self._record.event(EventKind.REPLY_REFUSED, **call.fields, note=note)
         self._carried.append(note)
         self._owes_turn = True
 
@@ -634,6 +707,7 @@ class Task:
             return
         try:
             self._plan.validate(reply, call.base, call.seq)
+            self._first_action(call, reply)
             await self._forward(call, reply)
         except StaleFrame:
             call.failure = STALE_FRAME_NOTE
@@ -656,11 +730,13 @@ class Task:
             raise ActionRefused(f"These ids were used before: {', '.join(used)}")
         await self._call(self._send_streamed, fresh, call.observation, not taken)
         portion = Edit(kind="edit", set=fresh) if taken else reply
-        self._plan.accept(portion, call.base, call.seq)
+        self._commit_plan(call, portion)
         call.base = self._plan.snapshot()
         call.taken.update({action.id: action for action in fresh})
         self._refresh = True
-        self._record.event(EventKind.ACTIONS_STREAMED, ids=[action.id for action in fresh])
+        self._record.event(
+            EventKind.ACTIONS_STREAMED, **call.fields, ids=[action.id for action in fresh]
+        )
 
     async def _execute(self, call: _Call, reply: Submit | Edit, current: Observation) -> None:
         if call.taken and isinstance(reply, Submit):
@@ -674,7 +750,12 @@ class Task:
             if isinstance(reply, Edit) and not current.running and current.held is None:
                 raise ActionRefused("The batch ended. Verify the current screen.")
             await self._call(self._apply_unless_stopped, reply, call.observation)
-            self._record.event(EventKind.ACTIONS_APPLIED, ids=action_ids(proposed_actions(reply)))
+            self._record.event(
+                EventKind.ACTIONS_APPLIED,
+                **call.fields,
+                operation=reply.kind,
+                ids=action_ids(proposed_actions(reply)),
+            )
             self._refresh = True
         self._emit(TaskEvent("acting", f"Sent {len(action_ids(proposed_actions(reply)))} steps."))
 
@@ -734,6 +815,7 @@ class Task:
         self._record.event(
             EventKind.MESSAGE_ROUTED,
             instruction_id=message.instruction.instruction_id,
+            instruction_seq=len(self._instructions),
             question_id=message.question_id,
             route=route,
         )
