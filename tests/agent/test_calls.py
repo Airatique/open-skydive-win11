@@ -11,7 +11,9 @@ ANSWERED = SimpleNamespace(done=lambda: True)
 
 
 def call(id, **changes):
-    made = Call(id, 1, Plan().snapshot(), SimpleNamespace(running=True), "", [], 0, False, None, False)
+    made = Call(
+        id, 1, Plan().snapshot(), SimpleNamespace(running=True), "", [], 0, False, None, False
+    )
     made.future = WAITING
     for name, value in changes.items():
         setattr(made, name, value)
