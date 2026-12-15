@@ -49,6 +49,7 @@ from dexter_client import (
     Wait,
     open_session,
 )
+from dexter_adapter_mac.desktop import resolve_key
 from dexter_client.session import wait_ready
 from pydantic import BaseModel
 from vla_client.screen import WindowInfo
@@ -60,7 +61,6 @@ from open_skydive.pointer import (
     Attempt,
     PointerAdapter,
     PointerResult,
-    WindowAt,
     intersection,
     window_rect,
 )
@@ -186,7 +186,7 @@ class HeldPointer(Pointer):
         if self.window is not None:
             current = window_rect(controls.desktop.list_windows(), self.window)
             area = intersection(current, area)
-        attempt = Attempt(stopped, self.idle_s, area, self.window)
+        attempt = Attempt(stopped, self.idle_s, area)
         controls.desktop.attempt = attempt
         try:
             end = controls.session.play_pointer(
@@ -506,7 +506,6 @@ class Desktop:
         address: ServerAddress,
         pointer_timeout_s: float,
         idle_timeout_s: float,
-        window_at: WindowAt,
         pointer_retries: int,
         idle_replays: int,
     ) -> None:
@@ -514,7 +513,7 @@ class Desktop:
         self.idle_replays = idle_replays
         self.pointer_timeout_s = pointer_timeout_s
         self.idle_timeout_s = idle_timeout_s
-        self.adapter = PointerAdapter(adapter, window_at)
+        self.adapter = PointerAdapter(adapter)
         self.address = address
         self.guard = threading.RLock()
         self.session: DexterSession | None = None
@@ -874,7 +873,7 @@ ACTIONS = {
         f.point(r.x, r.y), r.notches, id=r.id, hold=desktop.holds
     ),
     "type": lambda r, f, d, desktop: HeldType(r.text, id=r.id, hold=desktop.holds),
-    "press_key": lambda r, f, d, desktop: HeldKey(r.keys, id=r.id, hold=desktop.holds),
+    "press_key": lambda r, f, d, desktop: HeldKey(known_keys(r.keys), id=r.id, hold=desktop.holds),
     "wait": lambda r, f, d, desktop: HeldWait(r.seconds, id=r.id, hold=desktop.holds),
     "confirm": lambda r, f, d, desktop: ConfirmedAction(
         r.question,
@@ -884,6 +883,12 @@ ACTIONS = {
         id=r.id,
     ),
 }
+
+
+def known_keys(keys: list[str]) -> list[str]:
+    for key in keys:
+        resolve_key(key)
+    return keys
 
 
 def convert_action(reply: DesktopAction, frame: Frame, display: Rect, desktop: Desktop) -> Action:

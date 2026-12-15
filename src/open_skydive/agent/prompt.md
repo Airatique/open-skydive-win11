@@ -78,7 +78,7 @@ Coordinates are pixels of the screenshot you got.
 - `move`: `x`, `y`.
 - `scroll`: `x`, `y` and `notches`. A negative number scrolls down.
 - `type`: `text` goes to the app in front.
-- `press_key`: `keys` are pressed together, such as `["cmd", "a"]` or `["enter"]`.
+- `press_key`: `keys` are pressed together, such as `["cmd", "a"]` or `["enter"]`. A key is one character or one of these names: `esc`, `enter`, `tab`, `space`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, `page_down`, `f1` to `f20`, `cmd`, `shift`, `alt` and `ctrl`.
 - `wait`: `seconds` of waiting for a known delay that no pointer target can wait for, such as a load or a transfer.
 - `confirm`: `question` and one `action`. Dexter holds the batch at `confirm` until the user approves, and then runs `action` once. If the user rejects, the rest of the batch is dropped and you get a turn.
 

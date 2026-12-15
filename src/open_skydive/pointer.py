@@ -1,15 +1,11 @@
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from dexter_client import Adapter
 from vla_client.screen import Desktop, MouseCommand, ScreenPoint, WindowInfo
 from vla_client.session import PointerEnd
 from vla_protocol import Rect
-
-WindowAt = Callable[[ScreenPoint], int | None]
-
 
 def contains(rect: Rect, point: ScreenPoint) -> bool:
     return rect.x <= point.x < rect.x + rect.w and rect.y <= point.y < rect.y + rect.h
@@ -38,11 +34,10 @@ class PointerResult(PointerEnd):
 
 
 class Attempt:
-    def __init__(self, stopped: threading.Event, idle_s: float, area: Rect, window: int | None):
+    def __init__(self, stopped: threading.Event, idle_s: float, area: Rect):
         self.stopped = stopped
         self.deadline = time.monotonic() + idle_s
         self.area = area
-        self.window = window
         self.presses: list[str] = []
         self.scroll = 0
         self.scrolled = False
@@ -62,14 +57,10 @@ class Attempt:
             timeout = min(timeout, max(0.0, self.deadline - time.monotonic()))
         return self.stopped.wait(timeout) or self.is_set()
 
-    def check(self, command: MouseCommand, window_at: WindowAt) -> None:
-        if not contains(self.area, command.position):
-            raise ValueError("Dexter left the selected area")
-        if self.window is None:
-            return
-        if command.left_down or command.right_down or command.scroll_ticks:
-            if window_at(command.position) != self.window:
-                raise ValueError(f"the target is outside window {self.window} or covered")
+    def check(self, command: MouseCommand) -> None:
+        pressing = command.left_down or command.right_down or command.scroll_ticks
+        if pressing and not contains(self.area, command.position):
+            raise ValueError("Dexter pressed outside the selected area")
 
     def record(self, command: MouseCommand) -> None:
         point = command.position
@@ -92,9 +83,8 @@ class Attempt:
 
 
 class PointerDesktop:
-    def __init__(self, desktop: Desktop, window_at: WindowAt):
+    def __init__(self, desktop: Desktop):
         self.source = desktop
-        self.window_at = window_at
         self.attempt: Attempt | None = None
 
     def display_rects(self):
@@ -131,7 +121,7 @@ class PointerDesktop:
             return
         if attempt.is_set():
             return
-        attempt.check(command, self.window_at)
+        attempt.check(command)
         if attempt.is_set():
             return
         self.source.apply(command)
@@ -139,10 +129,9 @@ class PointerDesktop:
 
 
 class PointerAdapter:
-    def __init__(self, adapter: Adapter, window_at: WindowAt):
+    def __init__(self, adapter: Adapter):
         self.name = adapter.name
         self.source = adapter
-        self.window_at = window_at
 
     def capture(self):
         return self.source.capture()
@@ -157,4 +146,4 @@ class PointerAdapter:
         return self.source.permissions()
 
     def desktop(self) -> PointerDesktop:
-        return PointerDesktop(self.source.desktop(), self.window_at)
+        return PointerDesktop(self.source.desktop())

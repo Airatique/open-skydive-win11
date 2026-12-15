@@ -143,7 +143,7 @@ class Rig:
         self.factory.configure = fakes.fake_thin.FakeThin.ready
         monkeypatch.setattr(session_module, "make_thin_session", self.factory)
         self.screen = self.adapter.fake_desktop
-        self.desktop = Desktop(self.adapter, ADDRESS, 3.0, 1.0, lambda point: None, 4, 3)
+        self.desktop = Desktop(self.adapter, ADDRESS, 3.0, 1.0, 4, 3)
 
     @property
     def thin(self):
@@ -1493,7 +1493,6 @@ def test_a_check_cannot_start_new_work_after_the_batch_ends(rig):
 
 def test_pointer_window_and_area_record_real_input(rig):
     rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(50, 40, 500, 300)),)
-    rig.thin.desktop.window_at = lambda point: 7
     rig.thin.ends_with = PointerHow.COMPLETE
     rig.thin.commands += [
         MouseCommand(ScreenPoint(121, 81), True, False, 0),
@@ -1514,12 +1513,33 @@ def test_pointer_window_and_area_record_real_input(rig):
     assert "(120, 80)" in line and "scrolled down 5 ticks" in line
 
 
-@pytest.mark.parametrize("covered", [True, False])
-def test_pointer_refuses_covered_window_or_outside_area_before_input(rig, covered):
-    rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(50, 40, 500, 300)),)
-    rig.thin.desktop.window_at = lambda point: 8 if covered else 7
+def test_pointer_lets_the_cursor_cross_outside_the_area_before_a_press_inside(rig):
     rig.thin.ends_with = PointerHow.COMPLETE
-    area = None if covered else Look(x=130, y=50, w=200, h=100)
+    rig.thin.commands = [
+        MouseCommand(ScreenPoint(20, 20), False, False, 0),
+        MouseCommand(ScreenPoint(150, 70), True, False, 0),
+    ]
+    action = PointerAction(
+        id="a", tool="pointer", instruction="Select", area=Look(x=130, y=50, w=200, h=100)
+    )
+    submit(rig, action)
+    news = rig.settle()
+    assert news.last.held is None
+    assert len([event for event in rig.screen.events if event[0] == "apply"]) == 2
+
+
+def test_an_unknown_key_name_is_refused_before_anything_plays(rig):
+    observation = rig.desktop.observe(WAIT_S)
+    bad = PressKeyAction(id="b", tool="press_key", keys=["escape"])
+    with pytest.raises(ActionRefused, match="unknown key 'escape'"):
+        rig.desktop.apply(Submit(kind="submit", actions=[typing("a", "AB"), bad]), observation)
+    assert rig.typed() == []
+
+
+def test_pointer_refuses_a_press_outside_the_area_before_input(rig):
+    rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(50, 40, 500, 300)),)
+    rig.thin.ends_with = PointerHow.COMPLETE
+    area = Look(x=130, y=50, w=200, h=100)
     action = PointerAction(id="a", tool="pointer", instruction="Select", window=7, area=area)
     submit(rig, action, typing("b", "Draft"))
     news = rig.settle()
@@ -1557,7 +1577,6 @@ def test_idle_timeout_stops_before_a_late_press_and_retries(rig, monkeypatch):
 
 def test_drag_can_continue_after_the_idle_deadline_inside_a_clipped_window(rig, monkeypatch):
     rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(-50, 40, 500, 300)),)
-    rig.thin.desktop.window_at = lambda point: 7
     rig.thin.ends_with = PointerHow.COMPLETE
     play = rig.thin.play_pointer
 

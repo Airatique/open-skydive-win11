@@ -7,14 +7,11 @@ from typing import Any, Protocol
 import AppKit as _AppKit
 import Quartz as _Quartz
 from dexter_adapter_mac import MacAdapter
-from dexter_adapter_mac.desktop import window_info
 from dexter_client.permissions import ensure_permissions
 from pynput import keyboard
 from PySide6.QtCore import QCoreApplication, QObject, QThread, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QWindow
-from vla_client.screen import ScreenPoint
 
-from open_skydive.pointer import contains
 
 AppKit: Any = _AppKit
 Quartz: Any = _Quartz
@@ -37,15 +34,6 @@ ListenerFactory = Callable[..., Any]
 
 
 MICROPHONE_REASON = "OpenSkydive listens to your voice to hear the task you ask it to do."
-
-
-def window_at(point: ScreenPoint) -> int | None:
-    options = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
-    for entry in Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID):
-        window = window_info(entry)
-        if contains(window.rect, point):
-            return window.id
-    return None
 
 
 def name_process(name: str) -> None:

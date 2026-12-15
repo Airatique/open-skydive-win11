@@ -1863,7 +1863,6 @@ def real_desktop(dexter):
         ServerAddress("ws://127.0.0.1:8765/ws", None),
         3.0,
         1.0,
-        lambda point: None,
         4,
         3,
     )
