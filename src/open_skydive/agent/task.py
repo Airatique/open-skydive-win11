@@ -107,6 +107,7 @@ class _Call:
     conflicts: list[Conflict] | None
     taken: dict[str, DesktopAction] = field(default_factory=dict)
     failure: str | None = None
+    declined: bool = False
     future: asyncio.Task[ModelReply] | None = None
 
     resolution: Resolution = Resolution.REFUSED
@@ -455,6 +456,8 @@ class Task:
 
     async def _request(self, call: _Call) -> ModelReply:
         async def receive(text: str) -> None:
+            if call.declined or call.failure:
+                return
             prefix = streamed_submit(text)
             if prefix is None or len(prefix.actions) <= len(call.taken):
                 return
@@ -698,12 +701,16 @@ class Task:
         self._question = uuid.uuid4().hex
         self._emit(TaskEvent("question", reply.text, self._question, tuple(reply.choices)))
 
-    async def _stream_actions(self, call: _Call, reply: Submit, current: Observation) -> None:
+    def _may_stream(self, call: _Call, current: Observation) -> bool:
         if call.failure or call.base.revision != self._plan.revision:
-            return
-        if not call.taken and (
-            current.running or current.held or any(c.taken for c in self._calls.values())
-        ):
+            return False
+        if call.taken:
+            return True
+        return not (current.running or current.held or any(c.taken for c in self._calls.values()))
+
+    async def _stream_actions(self, call: _Call, reply: Submit, current: Observation) -> None:
+        if not self._may_stream(call, current):
+            call.declined = True
             return
         try:
             self._plan.validate(reply, call.base, call.seq)

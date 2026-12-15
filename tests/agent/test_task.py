@@ -2023,6 +2023,24 @@ async def test_a_correction_accepted_mid_stream_withholds_the_remaining_actions(
 
 
 @scenario
+async def test_a_declined_stream_reads_on_without_waiting_for_the_task(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    await h.model.on_texts[0](open_array("submit_a"))
+    h.desktop.show(False, results=("a done",))
+    h.task.send(instruction("Use Agenda"), None)
+    await h.model_called(2)
+    declined = h.model.on_texts[1]
+    await declined(open_array("submit_a"))
+    h.desktop.observe_wait = 1.0
+
+    for _ in range(20):
+        await asyncio.wait_for(declined(open_array("submit_ab")), timeout=0.1)
+
+    assert h.desktop.streamed() == [("submit_actions", ["a"])]
+
+
+@scenario
 async def test_a_stream_error_preserves_the_submitted_action(h):
     h.task.send(instruction("Write a title"), None)
     await h.model_called(1)
