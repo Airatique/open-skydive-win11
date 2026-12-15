@@ -21,11 +21,15 @@ ENDED_STEP_LIFETIME_MS = 3000
 ENDED_STEP_STATES = frozenset({"done", "failed", "stopped"})
 
 
-class PanelState(StrEnum):
-    IDLE = "idle"
+class VoiceState(StrEnum):
+    OFF = "off"
     LISTENING = "listening"
     HEARING = "hearing"
     TRANSCRIBING = "transcribing"
+
+
+class WorkState(StrEnum):
+    NONE = "none"
     THINKING = "thinking"
     ACTING = "acting"
     ASKING = "asking"
@@ -79,11 +83,11 @@ class Panel(QObject):
         self._input.setProperty("shown", True)
         self._notices_root.setProperty("shown", True)
 
-    def set_listening(self, active: bool) -> None:  # noqa: FBT001
-        self._input.setProperty("listening", active)
+    def set_voice(self, voice: VoiceState) -> None:
+        self._input.setProperty("voice", voice.value)
 
-    def set_state(self, state: PanelState) -> None:
-        self._input.setProperty("phase", state.value)
+    def set_work(self, work: WorkState) -> None:
+        self._input.setProperty("work", work.value)
 
     def set_task(self, text: str) -> None:
         self._input.setProperty("task", text)

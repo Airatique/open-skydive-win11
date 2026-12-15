@@ -532,6 +532,18 @@ def test_discard_drops_every_utterance(endpoint):
         pause(endpoint, 200)
 
 
+def test_drop_ends_one_utterance_and_keeps_the_others(endpoint):
+    endpoint.begin(UTTERANCE + 1, permission_open=False)
+
+    endpoint.drop(UTTERANCE)
+
+    with pytest.raises(ValueError, match="utterance"):
+        endpoint.update(speech("Make it blue."))
+    assert endpoint.pending(UTTERANCE + 1) == ""
+    with pytest.raises(ValueError, match="utterance"):
+        endpoint.drop(UTTERANCE)
+
+
 def test_pending_holds_the_stable_words_not_yet_submitted(endpoint):
     endpoint.begin(1, permission_open=False)
     endpoint.update(

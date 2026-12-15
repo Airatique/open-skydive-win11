@@ -150,11 +150,11 @@ class Plan:
                 self.items[item.id] = item
                 self.latest[item.id] = seq
 
-    def verify(self, reply: Reply, seq: int) -> None:
+    def verify(self, reply: Reply) -> None:
         items = reply.plan or list(self.items.values())
-        sources = {source for item in items for source in item.instruction_ids}
-        if not all(item.done for item in items) or len(sources) != seq:
-            raise ReplyError("Verify all instructions and mark the complete plan done.")
+        unfinished = [item.id for item in items if not item.done]
+        if unfinished:
+            raise ReplyError(f"These plan items are not done: {', '.join(unfinished)}")
 
     def step_problem(
         self, reply: Submit | Edit, pending: tuple[str, ...], held: str | None, *, running: bool

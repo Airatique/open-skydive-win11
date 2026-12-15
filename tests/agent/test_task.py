@@ -351,14 +351,14 @@ class Harness:
         self.record = record
         self.task = task_module.Task(self.desktop, self.model, self.conversation, TIMINGS, record)
         self.events = []
-        self.thinking = []
+        self.phases = []
         self.consumer = None
 
     def start(self):
         async def consume():
             async for event in self.task.run():
-                if event.kind == "thinking":
-                    self.thinking.append(event)
+                if event.kind in ("thinking", "waiting"):
+                    self.phases.append(event.kind)
                     continue
                 self.events.append(event)
                 self.model.log.append(("event", event.kind))
@@ -800,13 +800,14 @@ async def test_mouse_takeover_ends_the_task_with_an_error(h):
 
 
 @scenario
-async def test_an_invalid_reply_leaves_the_batch_alone_and_reports_an_error(h):
+async def test_an_invalid_reply_leaves_the_batch_alone_and_reports_a_notice(h):
     h.task.send(instruction("Write a title"), None)
     await h.reply(1, "invalid")
-    error = await h.event("error")
+    notice = await h.event("notice")
     await h.model_called(2)
 
-    assert "JSON" in error.text
+    assert "JSON" in notice.text
+    assert not any(e.kind == "error" for e in h.events)
     assert "stop_batch" not in h.desktop.calls
     assert "invalid" in h.conversation.states[1]
     assert h.desktop.applied() == []
@@ -843,11 +844,12 @@ async def test_continue_with_no_batch_owes_one_turn_then_tells_the_user_it_waits
     await h.reply(1, "continue")
     await h.reply(2, "continue")
     await asyncio.sleep(0.03)
-    waiting = [e for e in h.events if e.kind == "progress"]
+    waiting = [e for e in h.events if e.kind == "notice"]
 
     assert len(h.model.requests) == 2
     assert "No batch is running." in h.conversation.states[1]
     assert [e.text for e in waiting] == ["The agent is waiting for you."]
+    assert h.phases == ["thinking", "waiting"]
 
     h.task.send(instruction("Say hello"), None)
     await h.reply(3, "say")
@@ -917,7 +919,7 @@ async def test_a_held_batch_owes_one_turn_then_waits_for_the_user(h):
     await h.reply(2, "continue")
     await h.reply(3, "say")
     await asyncio.sleep(0.03)
-    texts = [e.text for e in h.events if e.kind == "progress"]
+    texts = [e.text for e in h.events if e.kind == "notice"]
 
     assert len(h.model.requests) == 3
     assert "held at a" in h.conversation.states[2]
@@ -956,7 +958,34 @@ async def test_a_say_followed_by_a_submit_keeps_the_task_going(h):
     await h.until(lambda: h.desktop.applied(), "apply")
 
     assert [e.text for e in h.events if e.kind == "acting"] == ["Sent 2 steps."]
-    assert len(h.thinking) == 2
+    assert len(h.model.requests) == 2
+    assert h.phases == ["thinking"]
+
+
+@scenario
+async def test_a_say_with_no_batch_ends_in_one_waiting_phase(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "say")
+    await h.reply(2, "say")
+    await asyncio.sleep(0.05)
+
+    assert h.phases == ["thinking", "waiting"]
+
+    h.task.send(instruction("Say hello"), None)
+    await h.model_called(3)
+
+    assert h.phases == ["thinking", "waiting", "thinking"]
+
+
+@scenario
+async def test_a_continue_while_the_batch_runs_shows_acting_once(h):
+    h.desktop.show(running=True, pending=("x",))
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "continue")
+    await asyncio.sleep(0.05)
+
+    assert h.phases == ["thinking"]
+    assert [e.text for e in h.events if e.kind == "acting"] == ["Dexter is acting."]
 
 
 @scenario
@@ -1578,8 +1607,8 @@ async def test_summary_failure_reports_the_error_and_keeps_history(h):
     before = recorded_turns(h.conversation)
     h.model.summary_error = ModelError("unavailable")
     h.model.summary.set()
-    error = await h.event("error")
-    assert "unavailable" in error.text
+    notice = await h.event("notice")
+    assert "unavailable" in notice.text
     assert recorded_turns(h.conversation) == before
     assert not h.desktop.releases()
 
@@ -1708,7 +1737,7 @@ async def test_an_unclear_answer_is_no_verdict_and_reaches_the_agent(h):
 
     assert h.desktop.verdicts == []
     assert h.conversation.users[-1] == ("What does it send?", None)
-    assert any(e.kind == "progress" and "yes or no" in e.text for e in h.events)
+    assert any(e.kind == "notice" and "yes or no" in e.text for e in h.events)
 
 
 @scenario

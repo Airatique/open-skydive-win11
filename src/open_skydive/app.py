@@ -22,12 +22,13 @@ from open_skydive.adapters.mac import (
     name_process,
 )
 from open_skydive.agent.conversation import Conversation, Instruction
+from open_skydive.agent.event import TaskEvent
 from open_skydive.agent.model import Model
 from open_skydive.agent.reply import load_prompt, reply_schema
-from open_skydive.agent.task import CONFIRM_VERDICTS, Task, TaskEvent
+from open_skydive.agent.task import CONFIRM_VERDICTS, Task
 from open_skydive.desktop import Desktop
 from open_skydive.panel.caption import Caption
-from open_skydive.panel.panel import Panel, PanelState
+from open_skydive.panel.panel import Panel, VoiceState, WorkState
 from open_skydive.panel.tray import Tray
 from open_skydive.session_record import (
     EventKind,
@@ -39,7 +40,7 @@ from open_skydive.session_record import (
 from open_skydive.settings import Settings, SettingsError
 from open_skydive.voice.endpoint import Endpoint, new_instruction_id
 from open_skydive.voice.microphone import SAMPLE_BYTES, SAMPLE_RATE, Microphone
-from open_skydive.voice.transcription import SpeechUpdate, Transcriber
+from open_skydive.voice.transcription import SpeechUpdate, Transcriber, TranscriptionFailure
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ class Run:
     record: TaskRecord
     future: Future | None = None
     question_id: str | None = None
-    state: PanelState = PanelState.THINKING
+    state: WorkState = WorkState.THINKING
     told: list[str] = field(default_factory=list)
     confirming: bool = False
     choices: tuple[str, ...] = ()
@@ -127,6 +128,7 @@ class App(QObject):
         self._utterance_pcm: dict[int, bytes] = {}
         self._conversation = make_conversation()
         self._run: Run | None = None
+        self._stopping: set[Run] = set()
         self._heard: dict[int, Heard] = {}
         self._listening = False
         self._closed = False
@@ -258,6 +260,7 @@ class App(QObject):
         if self._endpoint.fragment and (run is None or run.question_id is None):
             text = self._endpoint.complete_fragment(text)
             self._panel.set_question("", [])
+            self._show_work()
         instruction = Instruction(new_instruction_id(), text, None)
         self._send_instruction(instruction, None if run is None else run.question_id)
 
@@ -268,12 +271,11 @@ class App(QObject):
         if self._listening:
             self._mute()
             self._drop_unfinished_speech()
-            self._show_resting_state()
+            self._show_voice()
         else:
             self._listening = True
-            self._show_listening(True)
+            self._show_listening()
             self._microphone.start()
-            self._show_resting_state()
         logger.info("listening is now %s", self._listening)
 
     @Slot()
@@ -283,11 +285,13 @@ class App(QObject):
         self._show_running(False)
         self._panel.set_task("")
         self._caption.clear()
-        self._panel.set_state(PanelState.STOPPING)
         self._forget_speech()
         if self._listening and not self._closed:
             self._mute()
-        self._show_resting_state()
+        if run is not None and run.instructed:
+            self._stopping.add(run)
+        self._show_voice()
+        self._show_work()
         if run is None:
             return
         if not run.instructed:
@@ -349,9 +353,9 @@ class App(QObject):
         self._panel.set_running(active)
         self._tray.set_task_running(active)
 
-    def _show_listening(self, active: bool) -> None:  # noqa: FBT001
-        self._panel.set_listening(active)
-        self._tray.set_listening(active)
+    def _show_listening(self) -> None:
+        self._tray.set_listening(self._listening)
+        self._show_voice()
 
     def _require_open(self) -> None:
         if self._closed:
@@ -394,7 +398,7 @@ class App(QObject):
         if not run.instructed:
             run.instructed = True
             self._show_running(True)
-            self._set_run_state(run, PanelState.THINKING)
+            self._set_run_state(run, WorkState.THINKING)
 
     def _start_pump(self, run: Run) -> None:
         future: Future = Future()
@@ -472,13 +476,14 @@ class App(QObject):
         handlers = {
             "question": self._show_question,
             "answer_accepted": self._show_answer_accepted,
-            "thinking": partial(self._show_run_state, PanelState.THINKING),
-            "acting": partial(self._show_run_state, PanelState.ACTING),
+            "thinking": partial(self._show_run_state, WorkState.THINKING),
+            "acting": partial(self._show_run_state, WorkState.ACTING),
+            "waiting": partial(self._show_run_state, WorkState.NONE),
             "say": self._show_say,
-            "progress": self._show_notice,
+            "notice": self._show_notice,
             "stop": self._show_notice,
-            "finish": partial(self._show_notice_and_state, PanelState.DONE),
-            "error": partial(self._show_notice_and_state, PanelState.ERROR),
+            "finish": partial(self._show_notice_and_state, WorkState.DONE),
+            "error": partial(self._show_notice_and_state, WorkState.ERROR),
             "steps": self._show_steps,
         }
         if event.kind not in handlers:
@@ -490,16 +495,16 @@ class App(QObject):
         run.confirming = event.confirm
         run.choices = event.choices
         self._panel.set_question(event.text, list(event.choices))
-        self._set_run_state(run, PanelState.ASKING)
+        self._set_run_state(run, WorkState.ASKING)
 
     def _show_answer_accepted(self, run: Run, event: TaskEvent) -> None:
         run.question_id = None
         run.confirming = False
         run.choices = ()
         self._panel.set_question("", [])
-        self._set_run_state(run, PanelState.THINKING)
+        self._set_run_state(run, WorkState.THINKING)
 
-    def _show_run_state(self, state: PanelState, run: Run, event: TaskEvent) -> None:
+    def _show_run_state(self, state: WorkState, run: Run, event: TaskEvent) -> None:
         self._set_run_state(run, state)
 
     def _show_say(self, run: Run, event: TaskEvent) -> None:
@@ -512,7 +517,7 @@ class App(QObject):
     def _show_notice(self, run: Run, event: TaskEvent) -> None:
         self._panel.notify(event.text)
 
-    def _show_notice_and_state(self, state: PanelState, run: Run, event: TaskEvent) -> None:
+    def _show_notice_and_state(self, state: WorkState, run: Run, event: TaskEvent) -> None:
         self._panel.notify(event.text)
         self._set_run_state(run, state)
 
@@ -524,9 +529,13 @@ class App(QObject):
         if error is not None:
             logger.error("task ended with an exception", exc_info=error)
             self._panel.notify(f"The task failed: {error}")
-            run.state = PanelState.ERROR
+            run.state = WorkState.ERROR
         else:
             logger.info("task ended")
+        if run in self._stopping:
+            self._stopping.discard(run)
+            self._show_work()
+            return
         if run.released:
             return
         if run is self._run:
@@ -535,23 +544,35 @@ class App(QObject):
             self._show_running(False)
             self._panel.set_task("")
             self._caption.clear()
-            if run.state in (PanelState.DONE, PanelState.ERROR):
-                self._panel.set_state(run.state)
+            if run.state in (WorkState.DONE, WorkState.ERROR) and not self._stopping:
+                self._panel.set_work(run.state)
             else:
-                self._show_resting_state()
+                self._show_work()
 
-    def _set_run_state(self, run: Run, state: PanelState) -> None:
+    def _set_run_state(self, run: Run, state: WorkState) -> None:
         run.state = state
-        self._panel.set_state(state)
+        self._show_work()
 
-    def _show_resting_state(self) -> None:
+    def _show_work(self) -> None:
         run = self._run
-        if run is not None:
-            self._panel.set_state(run.state)
-        elif self._listening:
-            self._panel.set_state(PanelState.LISTENING)
+        if self._endpoint.fragment and not self._heard:
+            self._panel.set_work(WorkState.ASKING)
+        elif run is not None and run.instructed:
+            self._panel.set_work(run.state)
+        elif self._stopping:
+            self._panel.set_work(WorkState.STOPPING)
         else:
-            self._panel.set_state(PanelState.IDLE)
+            self._panel.set_work(WorkState.NONE)
+
+    def _show_voice(self) -> None:
+        if any(utterance_id not in self._utterance_pcm for utterance_id in self._heard):
+            self._panel.set_voice(VoiceState.HEARING)
+        elif self._utterance_pcm:
+            self._panel.set_voice(VoiceState.TRANSCRIBING)
+        elif self._listening:
+            self._panel.set_voice(VoiceState.LISTENING)
+        else:
+            self._panel.set_voice(VoiceState.OFF)
 
     @Slot(bool)
     def _change_typing(self, typing: bool) -> None:  # noqa: FBT001
@@ -599,7 +620,8 @@ class App(QObject):
             permission_open=heard.permission_open or heard.question_id is not None,
             active=run is not None and run.instructed,
         )
-        self._panel.set_state(PanelState.HEARING)
+        self._show_voice()
+        self._show_work()
 
     @Slot(int, bytes)
     def _listen(self, utterance_id: int, pcm: bytes) -> None:
@@ -617,7 +639,7 @@ class App(QObject):
     def _finish_utterance(self, utterance_id: int, pcm: bytes) -> None:
         if utterance_id in self._heard:
             self._utterance_pcm[utterance_id] = pcm
-            self._panel.set_state(PanelState.TRANSCRIBING)
+            self._show_voice()
             self._transcriber.finish(utterance_id, pcm)
 
     @Slot(object)
@@ -634,10 +656,15 @@ class App(QObject):
             self._record_utterance(update)
             del self._heard[update.utterance_id]
             self._release_unused_run()
-            self._show_resting_state()
-            if self._endpoint.fragment and not self._heard:
-                self._panel.set_question(f"How should I complete ‘{self._endpoint.fragment}’?", [])
-                self._panel.set_state(PanelState.ASKING)
+            self._show_speech_end()
+        else:
+            self._show_work()
+
+    def _show_speech_end(self) -> None:
+        if self._endpoint.fragment and not self._heard:
+            self._panel.set_question(f"How should I complete ‘{self._endpoint.fragment}’?", [])
+        self._show_voice()
+        self._show_work()
 
     def _record_utterance(self, update: SpeechUpdate) -> None:
         record = self._touch_session()
@@ -662,7 +689,7 @@ class App(QObject):
 
     def _mute(self) -> None:
         self._listening = False
-        self._show_listening(False)
+        self._show_listening()
         self._microphone.stop()
         logger.info("listening is now False")
 
@@ -670,6 +697,7 @@ class App(QObject):
         if self._endpoint.fragment:
             self._panel.set_question("", [])
         self._forget_speech()
+        self._show_work()
         run = self._run
         if run is None:
             return
@@ -682,20 +710,26 @@ class App(QObject):
         self._endpoint.discard()
         self._transcriber.discard()
 
-    @Slot(str)
-    def _show_transcription_failure(self, text: str) -> None:
-        logger.error("transcription failed: %s", text)
-        self._panel.notify(f"Transcription failed: {text}")
-        self._drop_unfinished_speech()
-        self._show_resting_state()
+    @Slot(object)
+    def _show_transcription_failure(self, failure: TranscriptionFailure) -> None:
+        logger.error("transcription of utterance %d failed: %s", failure.utterance_id, failure.text)
+        self._panel.notify(f"Transcription failed: {failure.text}")
+        if failure.final and failure.utterance_id in self._heard:
+            self._drop_utterance(failure.utterance_id)
+
+    def _drop_utterance(self, utterance_id: int) -> None:
+        del self._heard[utterance_id]
+        del self._utterance_pcm[utterance_id]
+        self._endpoint.drop(utterance_id)
+        self._release_unused_run()
+        self._show_speech_end()
 
     @Slot(str)
     def _show_microphone_error(self, text: str) -> None:
         self._listening = False
-        self._show_listening(False)
         self._drop_unfinished_speech()
+        self._show_listening()
         self._panel.notify(text)
-        self._show_resting_state()
 
 
 @click.command()

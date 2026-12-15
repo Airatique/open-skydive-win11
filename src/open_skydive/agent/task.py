@@ -8,11 +8,12 @@ from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from dexter_client import StaleFrame, UserTookControl
 
 from open_skydive.agent.conversation import Instruction
+from open_skydive.agent.event import PhaseFilter, TaskEvent
 from open_skydive.agent.model import ModelError, Purpose, Verdict
 from open_skydive.agent.plan import Conflict, Plan, Resolution, Snapshot
 from open_skydive.agent.reply import (
@@ -61,27 +62,6 @@ class Route(StrEnum):
     ANSWER = "answer"
     INSTRUCTION = "instruction"
     CORRECTION = "correction"
-
-
-@dataclass(frozen=True)
-class TaskEvent:
-    kind: Literal[
-        "progress",
-        "say",
-        "thinking",
-        "acting",
-        "question",
-        "answer_accepted",
-        "finish",
-        "stop",
-        "error",
-        "steps",
-    ]
-    text: str
-    question_id: str | None = None
-    choices: tuple[str, ...] = ()
-    steps: tuple[BatchStep, ...] = ()
-    confirm: bool = False
 
 
 @dataclass(frozen=True)
@@ -209,6 +189,7 @@ class Task:
         self._intake_closed = False
         self._owes_turn = False
         self._steps: tuple[BatchStep, ...] = ()
+        self._phases = PhaseFilter()
         self._release_reported = False
         self._question: str | None = None
         self._carried: list[str] = []
@@ -347,12 +328,23 @@ class Task:
             if ready:
                 await self._process(self._output.get_nowait(), observation)
 
+    def _show_phase(self) -> None:
+        if self._question is not None or not self._instructions:
+            return
+        if self._calls:
+            self._emit(TaskEvent("thinking", "Thinking"))
+        elif self._running:
+            self._emit(TaskEvent("acting", "Dexter is acting."))
+        else:
+            self._emit(TaskEvent("waiting", "Waiting for your next message."))
+
     async def _wait_for_event(self) -> None:
         self._inbox_signal.clear()
         if self._input_pending() or not self._output.empty() or self._owes_turn:
             return
         if self._refresh or self._can_reconcile() or any(f.done() for f in self._readings):
             return
+        self._show_phase()
         if self._running:
             try:
                 async with asyncio.timeout(self._observe_wait_s):
@@ -554,7 +546,7 @@ class Task:
             self._record.event(
                 EventKind.REPLY_INVALID, **call.fields, error=str(exc), text=result.text
             )
-            self._emit(TaskEvent("error", f"The model sent an invalid reply: {exc}"))
+            self._emit(TaskEvent("notice", f"The model sent an invalid reply: {exc}"))
             raise ReplyError(f"Your last reply was invalid: {exc}") from exc
         self._record.event(
             EventKind.REPLY_PARSED,
@@ -602,7 +594,7 @@ class Task:
             return Resolution.COVERED
         self._plan.validate(reply, call.base, call.seq)
         if isinstance(reply, Finish):
-            self._plan.verify(reply, call.seq)
+            self._plan.verify(reply)
             if current.running or current.held or self._confirm or current.pending:
                 raise ActionRefused("Wait for the batch to end before verifying.")
         return Resolution.ACCEPT
@@ -663,7 +655,7 @@ class Task:
                     return
                 self._conversation.compress(prefix, summary)
         except ModelError as error:
-            self._emit(TaskEvent("error", f"History compression failed: {error}"))
+            self._emit(TaskEvent("notice", f"History compression failed: {error}"))
         finally:
             self._compression = None
 
@@ -682,7 +674,7 @@ class Task:
         if observation.running:
             return
         if call.owed:
-            self._emit(TaskEvent("progress", "The agent is waiting for you."))
+            self._emit(TaskEvent("notice", "The agent is waiting for you."))
             return
         self._owes_turn = True
         if observation.held is not None:
@@ -889,7 +881,7 @@ class Task:
                 EventKind.VERDICT_READ, answer=answer, verdict=reading.verdict, rest=reading.rest
             )
             if reading.verdict is Verdict.UNCLEAR:
-                self._emit(TaskEvent("progress", "Say yes or no to answer the question."))
+                self._emit(TaskEvent("notice", "Say yes or no to answer the question."))
                 self._accepted.append(message)
                 continue
             self._verdicts.append((reading.verdict, confirm))
@@ -918,7 +910,7 @@ class Task:
                     f"The user answered {verdict} to {request.question!r} but it no longer "
                     f"applied: {exc}. Nothing ran for it."
                 )
-                self._emit(TaskEvent("error", f"The answer no longer applies: {exc}"))
+                self._emit(TaskEvent("notice", f"The answer no longer applies: {exc}"))
                 continue
             self._emit(TaskEvent("answer_accepted", verdict, confirm.question_id))
             self._owes_turn = bool(self._calls)
@@ -969,7 +961,7 @@ class Task:
             work.cancel()
 
     def _emit(self, event: TaskEvent) -> None:
-        if not self._stopped.is_set():
+        if not self._stopped.is_set() and self._phases.admit(event):
             self._put(event)
 
     def _put(self, event: TaskEvent) -> None:

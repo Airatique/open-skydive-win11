@@ -294,6 +294,10 @@ class Endpoint:
         prefix, self.fragment = self.fragment, ""
         return f"{prefix} {text}".strip()
 
+    def drop(self, utterance_id: int) -> None:
+        self._require(utterance_id)
+        del self._utterances[utterance_id]
+
     def discard(self) -> None:
         self.fragment = ""
         self._utterances.clear()

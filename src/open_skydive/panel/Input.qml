@@ -4,9 +4,9 @@ import QtQuick.Shapes
 Window {
     id: root
 
-    property bool listening: false
     property bool running: false
-    property string phase: "idle"
+    property string voice: "off"
+    property string work: "none"
     property string task: ""
     property bool showSpeech: true
     property string modelText: ""
@@ -19,12 +19,13 @@ Window {
     property int tooltipDelayMs: 600
     property bool tooltipReady: false
 
-    readonly property string shownPhase: phase !== "idle" ? phase : listening ? "listening" : running ? "thinking" : "idle"
-    readonly property var stateNames: ({
-        "idle": "Idle",
+    readonly property var voiceNames: ({
+        "off": "Idle",
         "listening": "Listening",
         "hearing": "Hearing you",
-        "transcribing": "Transcribing",
+        "transcribing": "Transcribing"
+    })
+    readonly property var workNames: ({
         "thinking": "Thinking",
         "acting": "Dexter is acting",
         "asking": "Waiting for you",
@@ -32,8 +33,8 @@ Window {
         "done": "Done",
         "error": "Failed"
     })
-    readonly property string stateName: stateNames[shownPhase]
-    readonly property bool working: ["transcribing", "thinking", "acting", "stopping"].indexOf(shownPhase) >= 0
+    readonly property string stateName: work === "none" ? voiceNames[voice] : voice === "off" ? workNames[work] : workNames[work] + ", " + voiceNames[voice].toLowerCase()
+    readonly property bool working: work === "thinking" || work === "acting"
 
     readonly property int panelWidth: 600
     readonly property int orbSize: 36
@@ -53,6 +54,7 @@ Window {
     readonly property color secondaryText: "#e5e5ea"
     readonly property color placeholderText: "#c7c7cc"
     readonly property color micAccent: "#ff9f0a"
+    readonly property color transcribingAccent: "#8e5e15"
     readonly property color restingBlue: "#0a84ff"
     readonly property int baseFlags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
 
@@ -103,21 +105,8 @@ Window {
         return total + Math.max(choices.length - 1, 0) * gap
     }
 
-    function isRunPhase(name) {
-        return ["thinking", "acting", "asking", "stopping"].indexOf(name) >= 0
-    }
-
-    function isSettled(name) {
-        return name === "done" || name === "error"
-    }
-
-    onRunningChanged: {
-        if (!running && isRunPhase(phase))
-            phase = "idle"
-    }
-
-    onPhaseChanged: {
-        if (isSettled(phase))
+    onWorkChanged: {
+        if (work === "done" || work === "error")
             settleTimer.restart()
         else
             settleTimer.stop()
@@ -144,7 +133,7 @@ Window {
         id: settleTimer
         interval: root.settleLifetimeMs
         onTriggered: {
-            root.phase = "idle"
+            root.work = "none"
             root.task = ""
         }
     }
@@ -196,7 +185,6 @@ Window {
         Item {
             id: orb
             objectName: "orb"
-            property string phase: root.shownPhase
             width: root.orbSize
             height: root.orbSize
             x: (parent.width - width) / 2
@@ -206,9 +194,9 @@ Window {
                 id: disc
                 anchors.fill: parent
                 radius: width / 2
-                color: orb.phase === "idle" ? root.restingBlue : orb.phase === "hearing" ? root.micAccent : orb.phase === "done" || orb.phase === "acting" ? root.primaryText : root.surface
-                border.color: orb.phase === "listening" ? root.micAccent : orb.phase === "asking" || orb.phase === "error" ? root.primaryText : root.hairline
-                border.width: orb.phase === "listening" || orb.phase === "asking" || orb.phase === "error" ? 2 : 1
+                color: root.voice === "hearing" ? root.micAccent : root.voice === "transcribing" ? root.transcribingAccent : root.voice === "off" && root.work === "none" ? root.restingBlue : root.surface
+                border.color: root.voice === "listening" ? root.micAccent : root.hairline
+                border.width: root.voice === "listening" ? 2 : 1
 
                 Rectangle {
                     z: -1
@@ -222,11 +210,11 @@ Window {
 
                 Text {
                     anchors.centerIn: parent
-                    text: orb.phase === "error" ? "!" : "?"
+                    text: root.work === "error" ? "!" : "?"
                     color: root.primaryText
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
-                    visible: orb.phase === "error" || orb.phase === "asking"
+                    visible: root.work === "error" || root.work === "asking"
                 }
 
                 Rectangle {
@@ -235,26 +223,7 @@ Window {
                     height: 11
                     radius: 2
                     color: root.primaryText
-                    visible: orb.phase === "stopping"
-                }
-
-                Column {
-                    anchors.centerIn: parent
-                    spacing: 3
-                    visible: orb.phase === "transcribing"
-
-                    Repeater {
-                        model: [14, 10, 14]
-
-                        Rectangle {
-                            required property int modelData
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: modelData
-                            height: 2
-                            radius: 1
-                            color: root.primaryText
-                        }
-                    }
+                    visible: root.work === "stopping"
                 }
 
                 Shape {
@@ -262,11 +231,11 @@ Window {
                     anchors.centerIn: parent
                     width: 16
                     height: 12
-                    visible: orb.phase === "done"
+                    visible: root.work === "done"
                     preferredRendererType: Shape.CurveRenderer
 
                     ShapePath {
-                        strokeColor: root.surface
+                        strokeColor: root.primaryText
                         strokeWidth: 2.2
                         capStyle: ShapePath.RoundCap
                         joinStyle: ShapePath.RoundJoin
@@ -281,15 +250,15 @@ Window {
 
             Shape {
                 id: spinner
-                readonly property bool outside: orb.phase === "transcribing"
+                objectName: "spinner"
                 anchors.centerIn: parent
-                width: outside ? root.orbSize + 10 : root.orbSize - 12
+                width: root.orbSize - 12
                 height: width
-                visible: root.working && orb.phase !== "stopping"
+                visible: root.working
                 preferredRendererType: Shape.CurveRenderer
 
                 ShapePath {
-                    strokeColor: orb.phase === "acting" ? root.surface : root.primaryText
+                    strokeColor: root.primaryText
                     strokeWidth: 2
                     capStyle: ShapePath.RoundCap
                     fillColor: "transparent"
@@ -300,7 +269,7 @@ Window {
                         radiusX: spinner.width / 2 - 1
                         radiusY: spinner.height / 2 - 1
                         startAngle: 0
-                        sweepAngle: spinner.outside ? 90 : 270
+                        sweepAngle: 270
                     }
                 }
 

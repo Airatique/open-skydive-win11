@@ -10,7 +10,13 @@ from PySide6.QtCore import Qt
 
 from open_skydive.voice import transcription
 from open_skydive.voice.microphone import SAMPLE_RATE
-from open_skydive.voice.transcription import Transcriber, TranscriptionError, Utterance, Word
+from open_skydive.voice.transcription import (
+    Transcriber,
+    TranscriptionError,
+    TranscriptionFailure,
+    Utterance,
+    Word,
+)
 
 WAIT_S = 5
 MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v2"
@@ -466,7 +472,7 @@ class Collector:
             lambda update: self.events.put(("updated", update)), Qt.ConnectionType.DirectConnection
         )
         transcriber.failed.connect(
-            lambda message: self.events.put(("failed", message)), Qt.ConnectionType.DirectConnection
+            lambda failure: self.events.put(("failed", failure)), Qt.ConnectionType.DirectConnection
         )
 
     def next(self):
@@ -698,13 +704,15 @@ def test_a_model_failure_emits_failed_and_the_worker_keeps_running(transcriber):
     model.failure = RuntimeError("out of memory")
 
     instance.listen(1, pcm_of(1.2))
-    kind, message = events.next()
+    kind, failure = events.next()
     model.failure = None
     instance.listen(1, pcm_of(1.4))
     _, update = events.next()
 
     assert kind == "failed"
-    assert "out of memory" in message
+    assert failure.utterance_id == 1
+    assert failure.final is False
+    assert "out of memory" in failure.text
     assert update.revision == 1
 
 
@@ -713,12 +721,13 @@ def test_a_failed_final_emits_failed_and_no_final(transcriber):
     model.failure = RuntimeError("out of memory")
 
     instance.finish(1, pcm_of(1.0))
-    kind, _ = events.next()
+    kind, failure = events.next()
     model.failure = None
     instance.listen(2, pcm_of(1.0))
     _, update = events.next()
 
     assert kind == "failed"
+    assert failure == TranscriptionFailure(1, True, failure.text)
     assert update.utterance_id == 2
 
 

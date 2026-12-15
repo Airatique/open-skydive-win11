@@ -13,7 +13,7 @@ from PySide6.QtQml import QQmlEngine
 from PySide6.QtTest import QTest
 
 from open_skydive.panel import panel as panel_module
-from open_skydive.panel.panel import Panel, PanelState
+from open_skydive.panel.panel import Panel, VoiceState, WorkState
 
 LONG_TEXT = "I want to test this tool, so tell me something about the calendar for Friday and then open the agenda file, read the first three items out loud and ask me which one I want to move to next week."
 
@@ -178,9 +178,15 @@ def test_the_resting_orb_is_solid_blue(panel):
     assert disc.property("color").name() == "#0a84ff"
 
 
-@pytest.mark.parametrize("state", [s for s in PanelState if s is not PanelState.IDLE])
-def test_no_other_state_uses_the_resting_blue(panel, state):
-    panel.set_state(state)
+NOT_RESTING = [(voice, WorkState.NONE) for voice in VoiceState if voice is not VoiceState.OFF] + [
+    (VoiceState.OFF, work) for work in WorkState if work is not WorkState.NONE
+]
+
+
+@pytest.mark.parametrize(("voice", "work"), NOT_RESTING)
+def test_no_other_state_uses_the_resting_blue(panel, voice, work):
+    panel.set_voice(voice)
+    panel.set_work(work)
     disc = find_item(panel.input_window, "orb").childItems()[0]
 
     assert disc.property("color").name() != "#0a84ff"
@@ -394,7 +400,7 @@ def test_model_text_shows_nothing(panel):
 
 def test_the_pill_shows_only_the_task_text(panel):
     panel.set_running(True)
-    panel.set_state(PanelState.ACTING)
+    panel.set_work(WorkState.ACTING)
 
     panel.set_task("open the calendar")
 
@@ -403,7 +409,7 @@ def test_the_pill_shows_only_the_task_text(panel):
 
 
 def test_the_pill_hides_when_the_task_is_cleared(panel):
-    panel.set_state(PanelState.ACTING)
+    panel.set_work(WorkState.ACTING)
     panel.set_task("open the calendar")
 
     panel.set_task("")
@@ -413,7 +419,7 @@ def test_the_pill_hides_when_the_task_is_cleared(panel):
 
 def test_hiding_speech_hides_the_pill_and_showing_it_brings_the_text_back(panel):
     panel.set_running(True)
-    panel.set_state(PanelState.ACTING)
+    panel.set_work(WorkState.ACTING)
     panel.set_task("open the calendar")
 
     panel.set_show_speech(False)
@@ -427,46 +433,63 @@ def test_hiding_speech_hides_the_pill_and_showing_it_brings_the_text_back(panel)
 
 
 def test_the_pill_hides_when_there_is_no_task(panel):
-    panel.set_state(PanelState.ACTING)
+    panel.set_work(WorkState.ACTING)
 
     assert find_item(panel.input_window, "pillText").property("text") == ""
     assert not find_item(panel.input_window, "statusPill").isVisible()
 
 
-STATE_NAMES = [
-    (PanelState.IDLE, "Idle"),
-    (PanelState.LISTENING, "Listening"),
-    (PanelState.HEARING, "Hearing you"),
-    (PanelState.TRANSCRIBING, "Transcribing"),
-    (PanelState.THINKING, "Thinking"),
-    (PanelState.ACTING, "Dexter is acting"),
-    (PanelState.ASKING, "Waiting for you"),
-    (PanelState.STOPPING, "Stopping"),
-    (PanelState.DONE, "Done"),
-    (PanelState.ERROR, "Failed"),
+VOICE_NAMES = [
+    (VoiceState.OFF, "Idle"),
+    (VoiceState.LISTENING, "Listening"),
+    (VoiceState.HEARING, "Hearing you"),
+    (VoiceState.TRANSCRIBING, "Transcribing"),
+]
+WORK_NAMES = [
+    (WorkState.THINKING, "Thinking"),
+    (WorkState.ACTING, "Dexter is acting"),
+    (WorkState.ASKING, "Waiting for you"),
+    (WorkState.STOPPING, "Stopping"),
+    (WorkState.DONE, "Done"),
+    (WorkState.ERROR, "Failed"),
 ]
 
 
-@pytest.mark.parametrize(("state", "name"), STATE_NAMES)
-def test_each_state_reaches_the_orb_and_names_it_in_the_tooltip(panel, state, name):
-    panel.set_state(state)
+@pytest.mark.parametrize(("voice", "name"), VOICE_NAMES)
+def test_each_voice_with_no_work_names_only_the_voice_in_the_tooltip(panel, voice, name):
+    panel.set_voice(voice)
 
-    assert find_item(panel.input_window, "orb").property("phase") == state.value
+    assert panel.input_window.property("voice") == voice.value
     assert find_item(panel.input_window, "orbTooltipText").property("text") == name
 
 
-@pytest.mark.parametrize(("state", "name"), STATE_NAMES)
-def test_the_pill_never_shows_the_state_name(panel, state, name):
+@pytest.mark.parametrize(("work", "name"), WORK_NAMES)
+def test_each_work_with_the_voice_off_names_only_the_work_in_the_tooltip(panel, work, name):
+    panel.set_work(work)
+
+    assert panel.input_window.property("work") == work.value
+    assert find_item(panel.input_window, "orbTooltipText").property("text") == name
+
+
+def test_the_tooltip_names_the_work_then_the_voice(panel):
+    panel.set_voice(VoiceState.HEARING)
+    panel.set_work(WorkState.THINKING)
+
+    assert find_item(panel.input_window, "orbTooltipText").property("text") == "Thinking, hearing you"
+
+
+@pytest.mark.parametrize(("work", "name"), WORK_NAMES)
+def test_the_pill_never_shows_the_state_name(panel, work, name):
     panel.set_task("open the calendar")
 
-    panel.set_state(state)
+    panel.set_work(work)
 
     assert find_item(panel.input_window, "pillText").property("text") == "open the calendar"
 
 
 def test_the_tooltip_shows_after_hovering_the_orb(qtbot, panel):
     panel.input_window.setProperty("tooltipDelayMs", 30)
-    panel.set_state(PanelState.HEARING)
+    panel.set_voice(VoiceState.HEARING)
     tooltip = find_item(panel.input_window, "orbTooltip")
     assert not tooltip.isVisible()
 
@@ -485,7 +508,7 @@ def test_the_tooltip_stays_hidden_away_from_the_orb(qtbot, panel):
 
 
 def test_a_long_task_wraps_and_grows_the_status_pill(qtbot, panel):
-    panel.set_state(PanelState.ACTING)
+    panel.set_work(WorkState.ACTING)
     panel.set_task("open the calendar")
     pill = find_item(panel.input_window, "statusPill")
     short_height = pill.height()
@@ -507,10 +530,10 @@ def left_edge(item):
     return item.mapToScene(QPointF(0, 0)).x()
 
 
-@pytest.mark.parametrize("state", list(PanelState))
-def test_a_long_task_pill_fits_inside_the_window(qtbot, panel, state):
+@pytest.mark.parametrize("work", list(WorkState))
+def test_a_long_task_pill_fits_inside_the_window(qtbot, panel, work):
     panel.set_running(True)
-    panel.set_state(state)
+    panel.set_work(work)
     panel.set_task(LONG_TEXT + " " + LONG_TEXT)
     qtbot.wait(10)
     window_width = panel.input_window.width()
@@ -521,10 +544,10 @@ def test_a_long_task_pill_fits_inside_the_window(qtbot, panel, state):
         assert right_edge(item) <= window_width, name
 
 
-@pytest.mark.parametrize("state", list(PanelState))
-def test_a_long_question_fits_inside_the_window(qtbot, panel, state):
+@pytest.mark.parametrize("work", list(WorkState))
+def test_a_long_question_fits_inside_the_window(qtbot, panel, work):
     panel.set_running(True)
-    panel.set_state(state)
+    panel.set_work(work)
     panel.set_question(LONG_TEXT, [LONG_TEXT, "No"])
     qtbot.wait(10)
     window_width = panel.input_window.width()
@@ -572,70 +595,58 @@ def test_a_long_notice_shows_in_full(qtbot, panel):
     assert label.property("truncated") is False
 
 
-def test_listening_flag_shows_the_listening_phase_when_no_state_is_set(panel):
-    panel.set_listening(True)
-    assert find_item(panel.input_window, "orb").property("phase") == "listening"
+@pytest.mark.parametrize(("work", "spins"), [(work, work in (WorkState.THINKING, WorkState.ACTING)) for work in WorkState])
+def test_only_thinking_and_acting_spin(panel, work, spins):
+    panel.set_work(work)
 
-    panel.set_listening(False)
-    assert find_item(panel.input_window, "orb").property("phase") == "idle"
+    assert find_item(panel.input_window, "spinner").isVisible() is spins
 
 
-def test_running_flag_shows_the_thinking_phase_when_no_state_is_set(panel):
+def test_the_spinner_shows_over_the_hearing_color(panel):
+    panel.set_voice(VoiceState.HEARING)
+    panel.set_work(WorkState.ACTING)
+    disc = find_item(panel.input_window, "orb").childItems()[0]
+
+    assert find_item(panel.input_window, "spinner").isVisible()
+    assert disc.property("color").name() == "#ff9f0a"
+
+
+def test_a_running_task_alone_does_not_spin(panel):
     panel.set_running(True)
 
-    assert find_item(panel.input_window, "orb").property("phase") == "thinking"
+    assert not find_item(panel.input_window, "spinner").isVisible()
 
 
-def test_an_explicit_state_wins_over_the_listening_flag(panel):
-    panel.set_listening(True)
-
-    panel.set_state(PanelState.HEARING)
-
-    assert find_item(panel.input_window, "orb").property("phase") == "hearing"
-
-
-def test_done_settles_back_to_idle_and_clears_the_task(qtbot, panel):
+def test_done_settles_back_to_no_work_and_clears_the_task(qtbot, panel):
     panel.input_window.setProperty("settleLifetimeMs", 30)
     panel.set_task("open the calendar")
 
-    panel.set_state(PanelState.DONE)
+    panel.set_work(WorkState.DONE)
 
-    qtbot.waitUntil(
-        lambda: find_item(panel.input_window, "orb").property("phase") == "idle", timeout=2000
-    )
+    qtbot.waitUntil(lambda: panel.input_window.property("work") == "none", timeout=2000)
     assert find_item(panel.input_window, "pillText").property("text") == ""
 
 
-def test_a_new_state_before_the_settle_time_keeps_it(qtbot, panel):
+def test_a_new_work_before_the_settle_time_keeps_it(qtbot, panel):
     panel.input_window.setProperty("settleLifetimeMs", 30)
-    panel.set_state(PanelState.DONE)
+    panel.set_work(WorkState.DONE)
 
-    panel.set_state(PanelState.LISTENING)
+    panel.set_work(WorkState.THINKING)
     qtbot.wait(100)
 
-    assert find_item(panel.input_window, "orb").property("phase") == "listening"
+    assert panel.input_window.property("work") == "thinking"
 
 
-@pytest.mark.parametrize(
-    "state", [PanelState.THINKING, PanelState.ACTING, PanelState.ASKING, PanelState.STOPPING]
-)
-def test_a_run_state_ends_when_the_task_stops_running(panel, state):
+def test_the_end_of_a_run_changes_neither_voice_nor_work(panel):
     panel.set_running(True)
-    panel.set_state(state)
+    panel.set_voice(VoiceState.LISTENING)
+    panel.set_work(WorkState.STOPPING)
 
     panel.set_running(False)
 
-    assert find_item(panel.input_window, "orb").property("phase") == "idle"
+    assert panel.input_window.property("voice") == "listening"
+    assert panel.input_window.property("work") == "stopping"
     assert not find_item(panel.input_window, "stopButton").isVisible()
-
-
-def test_the_listening_state_survives_the_end_of_a_task(panel):
-    panel.set_running(True)
-    panel.set_state(PanelState.LISTENING)
-
-    panel.set_running(False)
-
-    assert find_item(panel.input_window, "orb").property("phase") == "listening"
 
 
 def test_notices_stack_downward_with_the_newest_at_the_bottom(qtbot, panel):
