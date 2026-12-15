@@ -32,8 +32,6 @@ TIMINGS = Timings(
     complete_pause_ms=200,
     uncertain_pause_ms=400,
     end_pause_ms=700,
-    draft_min_words=3,
-    draft_interval_ms=350,
     observe_wait_ms=50,
 )
 SNAPSHOT_FRAMES = 10

@@ -38,8 +38,6 @@ class Timings:
     complete_pause_ms: int
     uncertain_pause_ms: int
     end_pause_ms: int
-    draft_min_words: int
-    draft_interval_ms: int
     observe_wait_ms: int
 
 
@@ -68,8 +66,6 @@ class Settings(BaseSettings):
     complete_pause_ms: PositiveInt
     uncertain_pause_ms: PositiveInt
     end_pause_ms: PositiveInt
-    draft_min_words: PositiveInt
-    draft_interval_ms: PositiveInt
     observe_wait_ms: PositiveInt
     sessions_dir: Path
     session_idle_s: PositiveInt
@@ -83,8 +79,6 @@ class Settings(BaseSettings):
             complete_pause_ms=self.complete_pause_ms,
             uncertain_pause_ms=self.uncertain_pause_ms,
             end_pause_ms=self.end_pause_ms,
-            draft_min_words=self.draft_min_words,
-            draft_interval_ms=self.draft_interval_ms,
             observe_wait_ms=self.observe_wait_ms,
         )
 

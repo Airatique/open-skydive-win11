@@ -24,7 +24,6 @@ from open_skydive.adapters.mac import (
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.model import Model
 from open_skydive.agent.reply import load_prompt, reply_schema
-from open_skydive.agent.speculation import Speculation
 from open_skydive.agent.task import CONFIRM_VERDICTS, Task, TaskEvent
 from open_skydive.desktop import Desktop
 from open_skydive.panel.caption import Caption
@@ -166,7 +165,7 @@ class App(QObject):
     def start(self) -> None:
         self._panel.set_model(
             f"Model {self._settings.openai_model} at {self._settings.openai_base_url}. "
-            "Stable partial speech, transcripts and screenshots go to that endpoint. "
+            "Instructions and screenshots go to that endpoint. "
             "Early planning while you speak adds requests to it. "
             "Audio stays on this Mac. "
             f"Dexter gets screen images and pointer instructions from {self._settings.dexter_server_url}."
@@ -582,6 +581,8 @@ class App(QObject):
     @Slot(int)
     def _begin_utterance(self, utterance_id: int) -> None:
         run = self._run
+        if run is None and self._startup_error is None:
+            run = self._open_run()
         heard = Heard(
             utterance_id=utterance_id,
             run=run,
@@ -590,7 +591,11 @@ class App(QObject):
         )
         self._heard[utterance_id] = heard
         self._touch_session()
-        self._endpoint.begin(utterance_id, permission_open=heard.permission_open)
+        self._endpoint.begin(
+            utterance_id,
+            permission_open=heard.permission_open or heard.question_id is not None,
+            active=run is not None and run.instructed,
+        )
         self._panel.set_state(PanelState.HEARING)
 
     @Slot(int, bytes)
@@ -618,14 +623,18 @@ class App(QObject):
         if heard is None or self._closed:
             logger.info("dropped an update of discarded utterance %d", update.utterance_id)
             return
+        fragment = self._endpoint.fragment
         self._deliver(heard, self._endpoint.update(update))
+        if fragment and not self._endpoint.fragment:
+            self._panel.set_question("", [])
         if update.final:
             self._record_utterance(update)
             del self._heard[update.utterance_id]
             self._release_unused_run()
             self._show_resting_state()
-        else:
-            self._preview(heard)
+            if self._endpoint.fragment and not self._heard:
+                self._panel.set_question(f"How should I complete ‘{self._endpoint.fragment}’?", [])
+                self._panel.set_state(PanelState.ASKING)
 
     def _record_utterance(self, update: SpeechUpdate) -> None:
         record = self._touch_session()
@@ -643,18 +652,6 @@ class App(QObject):
             question_id = heard.question_id if heard.run is self._run else None
             self._send_instruction(instruction, question_id)
 
-    def _preview(self, heard: Heard) -> None:
-        if heard.permission_open or self._startup_error is not None:
-            return
-        text = self._endpoint.pending(heard.utterance_id)
-        run = self._run
-        active = run is not None and run.instructed
-        minimum = 1 if active else self._settings.timings.draft_min_words
-        if len(text.split()) < minimum:
-            return
-        target = run if run is not None else self._open_run()
-        target.task.preview(text)
-
     def _release_unused_run(self) -> None:
         run = self._run
         if run is not None and not run.instructed and not self._heard:
@@ -671,9 +668,7 @@ class App(QObject):
         run = self._run
         if run is None:
             return
-        if run.instructed:
-            run.task.discard_previews()
-        else:
+        if not run.instructed:
             self._release(run)
 
     def _forget_speech(self) -> None:
@@ -724,7 +719,6 @@ def main() -> None:
             Desktop(mac.adapter, address),
             model,
             app.conversation,
-            Speculation(model, settings.timings),
             settings.timings,
             record,
             restore_focus=lambda: app.restore_focus_from_task(),

@@ -36,7 +36,6 @@ class EventKind(StrEnum):
     MODEL_REPLY = "model_reply"
     MODEL_ERROR = "model_error"
     MODEL_CANCELLED = "model_cancelled"
-    DRAFT_CLAIMED = "draft_claimed"
     REQUEST_DROPPED = "request_dropped"
     REPLY_PARSED = "reply_parsed"
     REPLY_INVALID = "reply_invalid"

@@ -37,8 +37,6 @@ def make_settings():
             "complete_pause_ms": 200,
             "uncertain_pause_ms": 400,
             "end_pause_ms": 700,
-            "draft_min_words": 3,
-            "draft_interval_ms": 350,
             "observe_wait_ms": 50,
             "sessions_dir": "tmp/sessions",
             "session_idle_s": 300,

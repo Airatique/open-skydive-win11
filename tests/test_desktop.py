@@ -53,7 +53,6 @@ from open_skydive.agent.reply import (
     load_prompt,
     reply_schema,
 )
-from open_skydive.agent.speculation import Speculation
 from open_skydive.agent.task import CONFIRM_CHOICES, Task
 from open_skydive.desktop import (
     ACTION_MODELS,
@@ -84,8 +83,6 @@ TIMINGS = Timings(
     complete_pause_ms=200,
     uncertain_pause_ms=400,
     end_pause_ms=700,
-    draft_min_words=3,
-    draft_interval_ms=350,
     observe_wait_ms=50,
 )
 
@@ -789,7 +786,6 @@ class Confirming:
             rig.desktop,
             self.model,
             Conversation(load_prompt(), reply_schema()),
-            Speculation(self.model, TIMINGS),
             TIMINGS,
             record,
             restore_focus=lambda: self.focus_calls.append(rig.typed()),

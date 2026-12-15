@@ -34,6 +34,17 @@ UNFINISHED_WORDS = frozenset(
         "your",
         "under",
         "next",
+        "then",
+        "should",
+        "would",
+        "could",
+        "say",
+        "be",
+        "is",
+        "need",
+        "want",
+        "make",
+        "add",
     )
 )
 SHORT_CORRECTION_MAX_WORDS = 2
@@ -104,6 +115,8 @@ class SubmittedInstruction:
 
 class Utterance:
     def __init__(self, utterance_id: int, timings: Timings, *, permission_open: bool) -> None:
+        self.prefix = ""
+        self.active = False
         self._utterance_id = utterance_id
         self._timings = timings
         self._permission_open = permission_open
@@ -171,16 +184,22 @@ class Utterance:
             count = find_boundary(pending)
             if count is None:
                 return instructions
-            instructions.append(self._submit(pending[:count]))
+            words = pending[:count]
+            if is_filler(words):
+                self._submitted_words += count
+            elif incomplete(words):
+                return instructions
+            else:
+                instructions.append(self._submit(words))
 
     def _submit_remaining(self) -> list[Instruction]:
         pending = self._pending_words()
-        return [self._submit(pending)] if pending else []
+        return [self._submit(pending)] if pending and not incomplete(pending) else []
 
     def _choose_pause(self, pending: list[Word]) -> int | None:
         last = pending[-1].text
         lead = count_leading_markers(pending)
-        if normalize(last) in UNFINISHED_WORDS or lead == len(pending):
+        if incomplete(pending):
             return None
         if last.endswith(","):
             return self._timings.uncertain_pause_ms
@@ -193,7 +212,9 @@ class Utterance:
     def _is_short_correction(self, pending: list[Word], lead: int) -> bool:
         if lead:
             return True
-        return self._submitted_words > 0 and len(pending) <= SHORT_CORRECTION_MAX_WORDS
+        return (self.active or self._submitted_words > 0) and len(
+            pending
+        ) <= SHORT_CORRECTION_MAX_WORDS
 
     def _answer_permission(self) -> list[Instruction]:
         words = [word for word in (*self._stable, *self._uncertain) if normalize(word.text)]
@@ -205,6 +226,14 @@ class Utterance:
     def pending_stable_text(self) -> str:
         return join_words(list(self._stable[self._submitted_words :]))
 
+    def unfinished(self) -> str:
+        if self._permission_open:
+            return self.prefix
+        words = self._pending_words()
+        if is_filler(words):
+            return self.prefix
+        return f"{self.prefix} {join_words(words)}".strip()
+
     def _pending_words(self) -> list[Word]:
         return [*self._stable, *self._uncertain][self._submitted_words :]
 
@@ -212,13 +241,16 @@ class Utterance:
         return len(self._uncertain) - max(0, self._submitted_words - len(self._stable))
 
     def _submit(self, words: list[Word]) -> Instruction:
-        text = join_words(words)
+        text = f"{self.prefix} {join_words(words)}".strip()
+        self.prefix = ""
         instruction_id = new_instruction_id()
         first = self._submitted_words
         self._submitted_words += len(words)
         if self._submitted_words > len(self._stable):
             self._unsettled.append(
-                SubmittedInstruction(instruction_id, text, first, self._submitted_words)
+                SubmittedInstruction(
+                    instruction_id, join_words(words), first, self._submitted_words
+                )
             )
         return Instruction(instruction_id, text, self._range_of(words))
 
@@ -229,19 +261,25 @@ class Utterance:
 class Endpoint:
     def __init__(self, timings: Timings) -> None:
         self._timings = timings
+        self.fragment = ""
         self._utterances: dict[int, Utterance] = {}
 
-    def begin(self, utterance_id: int, *, permission_open: bool) -> None:
+    def begin(self, utterance_id: int, *, permission_open: bool, active: bool = False) -> None:
         if utterance_id in self._utterances:
             raise ValueError(f"utterance {utterance_id} already began")
         self._utterances[utterance_id] = Utterance(
             utterance_id, self._timings, permission_open=permission_open
         )
 
+        self._utterances[utterance_id].active = active
+
     def update(self, update: SpeechUpdate) -> list[Instruction]:
         utterance = self._require(update.utterance_id)
+        if self.fragment:
+            utterance.prefix, self.fragment = self.fragment, ""
         instructions = utterance.read_update(update)
         if update.final:
+            self.fragment = utterance.unfinished()
             del self._utterances[update.utterance_id]
         return instructions
 
@@ -252,6 +290,7 @@ class Endpoint:
         return self._require(utterance_id).pending_stable_text
 
     def discard(self) -> None:
+        self.fragment = ""
         self._utterances.clear()
 
     def _require(self, utterance_id: int) -> Utterance:
@@ -259,6 +298,23 @@ class Endpoint:
         if utterance is None:
             raise ValueError(f"utterance {utterance_id} did not begin or already ended")
         return utterance
+
+
+def is_filler(words: list[Word]) -> bool:
+    return all(
+        normalize(word.text) in {"", "um", "uh", "erm", "umm", "uhh", "hmm"} for word in words
+    )
+
+
+def incomplete(words: list[Word]) -> bool:
+    if is_filler(words) or count_leading_markers(words) == len(words):
+        return True
+    spoken = normalize_text(join_words(words))
+    if spoken in {"i", "it", "they", "the first one", "the second one", "first one", "second one"}:
+        return True
+    return normalize(words[-1].text) in UNFINISHED_WORDS or spoken.endswith(
+        ("make it", "make them")
+    )
 
 
 def find_boundary(words: list[Word]) -> int | None:
@@ -285,10 +341,6 @@ def count_leading_markers(words: list[Word]) -> int:
     while length := match_marker(words, index):
         index += length
     return index
-
-
-def holds_marker(words: list[Word]) -> bool:
-    return any(match_marker(words, index) for index in range(len(words)))
 
 
 def match_marker(words: list[Word], index: int) -> int:

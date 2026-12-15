@@ -17,7 +17,6 @@ import open_skydive.agent.task as task_module
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.model import ModelError, ModelReply, Verdict, VerdictReading
 from open_skydive.agent.reply import load_prompt, parse_reply, reply_schema
-from open_skydive.agent.speculation import Speculation
 from open_skydive.desktop import ActionRefused, BatchStep, Desktop
 from open_skydive.settings import Timings
 
@@ -29,8 +28,6 @@ TIMINGS = Timings(
     complete_pause_ms=200,
     uncertain_pause_ms=400,
     end_pause_ms=700,
-    draft_min_words=3,
-    draft_interval_ms=350,
     observe_wait_ms=OBSERVE_WAIT_MS,
 )
 
@@ -330,50 +327,16 @@ class ScriptedModel:
         self.next_waiting().set_exception(error)
 
 
-class FakeSpeculation:
-    def __init__(self):
-        self.offers = []
-        self.claims = []
-        self.gate = None
-        self.cancelled = 0
-        self.drafted = None
-
-    def offer(self, text, context, *, active):
-        self.offers.append((text, context, active))
-
-    async def claim(self, text, key):
-        self.claims.append((text, key))
-        if self.gate is not None:
-            try:
-                await self.gate.wait()
-            except asyncio.CancelledError:
-                self.cancelled += 1
-                raise
-        matching = [
-            offered for offered, context, _ in self.offers if offered == text and context.key == key
-        ]
-        if matching and self.drafted is not None:
-            return ModelReply(self.drafted, ())
-        return None
-
-    def discard(self):
-        pass
-
-
 class Harness:
     def __init__(self, record, desktop=None, conversation=None, real=False):
         self.desktop = FakeDesktop() if desktop is None else desktop
         self.model = ScriptedModel()
         self.conversation = FakeConversation() if conversation is None else conversation
-        self.speculation = FakeSpeculation()
         if real:
             self.conversation = Conversation(load_prompt(), reply_schema())
-            self.speculation = Speculation(self.model, TIMINGS)
         self.model.log = getattr(self.desktop, "calls", [])
         self.record = record
-        self.task = task_module.Task(
-            self.desktop, self.model, self.conversation, self.speculation, TIMINGS, record
-        )
+        self.task = task_module.Task(self.desktop, self.model, self.conversation, TIMINGS, record)
         self.events = []
         self.thinking = []
         self.consumer = None
@@ -772,9 +735,7 @@ async def test_a_failed_release_is_reported_before_the_stop_event(h):
 
 def test_stop_before_the_task_runs_yields_one_stop_event(task_record):
     desktop = FakeDesktop()
-    task = task_module.Task(
-        desktop, ScriptedModel(), FakeConversation(), FakeSpeculation(), TIMINGS, task_record
-    )
+    task = task_module.Task(desktop, ScriptedModel(), FakeConversation(), TIMINGS, task_record)
     task.stop()
     events = []
 
@@ -1223,154 +1184,6 @@ async def test_the_observe_wait_is_zero_with_pending_input_and_short_otherwise(h
 
 
 @scenario
-async def test_a_preview_before_the_first_instruction_is_offered_as_inactive(h):
-    h.task.preview("Open the mail app")
-    await h.until(lambda: h.speculation.offers, "offer")
-    text, context, active = h.speculation.offers[0]
-
-    assert text == "Open the mail app"
-    assert active is False
-    assert h.desktop.waits == [0.0]
-    assert h.model.requests == []
-    assert context.jpeg == b"jpeg"
-    assert context.conversation is not h.conversation
-    assert context.key
-
-
-@scenario
-async def test_a_preview_after_an_instruction_is_offered_as_active(h):
-    h.task.send(instruction("Write a title"), None)
-    await h.reply(1, "ask")
-    await h.event("question")
-    h.task.preview("Make it Agenda")
-    await h.until(lambda: h.speculation.offers, "offer")
-
-    assert h.speculation.offers[0][2] is True
-
-
-@scenario
-async def test_only_the_newest_preview_is_offered(h):
-    h.desktop.observe_wait = 0.1
-    h.task.preview("Open the")
-    await h.until(lambda: h.desktop.waits, "the first preview observes")
-    h.task.preview("Open the mail")
-    h.task.preview("Open the mail app")
-    await h.until(lambda: len(h.speculation.offers) == 2, "second offer")
-    await asyncio.sleep(0.12)
-
-    assert [text for text, _, _ in h.speculation.offers] == ["Open the", "Open the mail app"]
-
-
-@scenario
-async def test_a_preview_during_a_decision_never_cancels_it(h):
-    h.task.send(instruction("Make it blue"), None)
-    await h.model_called(1)
-    h.desktop.results = ("a: done",)
-    h.task.preview("Actually green")
-    await h.until(lambda: h.speculation.offers, "offer")
-
-    assert h.model.cancelled == 0
-    assert h.speculation.offers[0][2] is True
-    assert h.conversation.users == [("Make it blue", None)]
-
-    h.task.send(instruction("Actually green"), None)
-    await h.model_called(2)
-
-    assert "result: a: done" in h.conversation.states[1]
-
-
-@scenario
-async def test_a_matching_claim_skips_the_model_call(h):
-    drafted = json.dumps({"kind": "say", "text": "From the draft."})
-    h.speculation.drafted = drafted
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.desktop.observe_wait = 0.05
-    h.task.send(instruction("Write a title"), None)
-    said = await h.event("say")
-
-    assert said.text == "From the draft."
-    assert h.model.requests == []
-    assert h.conversation.replies == [drafted]
-    assert h.speculation.claims == [("Write a title", h.speculation.offers[0][1].key)]
-
-
-@scenario
-async def test_a_claim_with_a_different_screen_falls_back_to_the_model(h):
-    h.speculation.drafted = text_of("say")
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.desktop.show(running=True, pending=("x",))
-    h.task.send(instruction("Write a title"), None)
-    await h.model_called(1)
-
-    assert len(h.speculation.claims) == 1
-    assert h.speculation.claims[0][1] != h.speculation.offers[0][1].key
-
-
-@scenario
-async def test_a_claim_with_carried_results_falls_back_to_the_model(h):
-    h.speculation.drafted = text_of("say")
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.desktop.results = ("a: done",)
-    h.task.preview("Write a title now")
-    await h.until(lambda: len(h.speculation.offers) == 2, "second offer")
-    h.task.send(instruction("Write a title"), None)
-    await h.model_called(1)
-
-    assert h.speculation.claims[0][1] != h.speculation.offers[0][1].key
-
-
-@scenario
-async def test_a_claim_uses_the_version_before_the_instruction(h):
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.task.send(instruction("Write a title"), None)
-    await h.model_called(1)
-
-    assert h.speculation.claims[0][1] == h.speculation.offers[0][1].key
-    assert h.conversation.version > h.speculation.offers[0][1].conversation.version
-
-
-@scenario
-async def test_two_instructions_in_one_turn_never_claim(h):
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.desktop.observe_wait = 0.1
-    await asyncio.sleep(0.02)
-    h.task.send(instruction("Write a title"), None)
-    h.task.send(instruction("Make it Agenda"), None)
-    await h.model_called(1)
-
-    assert h.speculation.claims == []
-
-
-@scenario
-async def test_a_conversation_change_by_an_answer_never_claims(h):
-    h.task.send(instruction("Write a title"), None)
-    await h.reply(1, "ask")
-    question = await h.event("question")
-    h.task.send(instruction("Agenda"), question.question_id)
-    await h.model_called(2)
-
-    assert [text for text, _ in h.speculation.claims] == ["Write a title"]
-
-
-@scenario
-async def test_a_claim_waiting_for_a_draft_is_cancelled_by_new_input(h):
-    h.speculation.gate = asyncio.Event()
-    h.task.send(instruction("Make it blue"), None)
-    await h.until(lambda: h.speculation.claims, "claim")
-    h.speculation.gate = None
-    h.task.send(instruction("Actually green"), None)
-    await h.model_called(1)
-
-    assert h.speculation.cancelled == 1
-    assert h.conversation.user_counts == [1, 2]
-
-
-@scenario
 async def test_an_approve_verdict_runs_the_open_request(h):
     request = SimpleNamespace(action=object(), question="Send it?", step_id="s", effect="sends")
     h.desktop.show(running=True, pending=("x",), confirming=request)
@@ -1430,37 +1243,6 @@ async def test_stop_during_a_slow_request_ends_the_task_and_cancels_it(h):
 
 
 @real_scenario
-async def test_a_correction_drafted_during_a_decision_is_answered_by_its_draft(h):
-    h.desktop.show(running=True, pending=("x",), results=("x: started",))
-    h.task.send(instruction("Make them blue"), None)
-    await h.model_called(1)
-    h.task.preview("Actually green")
-    await h.model_called(2)
-    h.task.send(instruction("Actually green"), None)
-    await h.until(lambda: h.model.cancelled == 1, "the blue request is cancelled")
-    h.model.release(text_of("ask"))
-    await h.event("question")
-
-    assert len(h.model.requests) == 2
-    assert "result: x: started" in json.dumps(h.model.requests[1])
-    assert "Make them blue" in json.dumps(h.model.requests[1])
-
-
-@scenario
-async def test_a_revised_instruction_never_takes_a_draft_of_plain_words(h):
-    h.speculation.drafted = text_of("say")
-    h.desktop.show(running=True, pending=("x",))
-    h.task.send(Instruction("i-1", "Write a tidal", None), None)
-    await h.reply(1, "continue")
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.task.send(Instruction("i-2", "Write a title", None, corrects="i-1"), None)
-    await h.model_called(2)
-
-    assert [text for text, _ in h.speculation.claims] == ["Write a tidal"]
-
-
-@real_scenario
 async def test_a_revision_of_an_answer_reaches_the_model_as_a_correction(h):
     h.task.send(Instruction("i-1", "Write a title", None), None)
     await h.reply(1, "ask")
@@ -1492,18 +1274,6 @@ async def test_a_revision_while_a_question_is_open_does_not_answer_it(h):
     assert "Answer to your question: Agenda" in request
 
 
-@real_scenario
-async def test_stop_cancels_a_draft_that_is_still_running(h):
-    h.task.preview("Open the mail app")
-    await h.model_called(1)
-    h.task.stop()
-    await h.finished()
-    await h.until(lambda: h.model.cancelled == 1, "the draft is cancelled")
-
-    assert [e.kind for e in h.events] == ["stop"]
-    assert h.desktop.releases() == ["stop_batch", "close"]
-
-
 @scenario
 async def test_a_correction_during_a_running_batch_leaves_the_batch_alone(h):
     h.desktop.show(running=True, pending=("x",))
@@ -1516,44 +1286,6 @@ async def test_a_correction_during_a_running_batch_leaves_the_batch_alone(h):
 
     assert "stop_batch" not in h.desktop.calls
     assert h.desktop.applied() == []
-
-
-@scenario
-async def test_stop_during_a_claim_ends_the_task_and_cancels_the_claim(h):
-    h.speculation.gate = asyncio.Event()
-    h.task.send(instruction("Make it blue"), None)
-    await h.until(lambda: h.speculation.claims, "claim")
-    h.task.stop()
-    await h.finished()
-
-    assert [e.kind for e in h.events] == ["stop"]
-    assert h.speculation.cancelled == 1
-    assert h.model.requests == []
-    assert h.desktop.releases() == ["stop_batch", "close"]
-
-
-@scenario
-async def test_stop_during_a_preview_observe_ends_the_task_before_any_offer(h):
-    h.desktop.observe_wait = 0.3
-    h.task.preview("Open the mail app")
-    await h.until(lambda: h.desktop.waits, "preview observe")
-    h.task.stop()
-    await h.finished()
-
-    assert [e.kind for e in h.events] == ["stop"]
-    assert h.speculation.offers == []
-    assert h.desktop.releases() == ["stop_batch", "close"]
-
-
-@scenario
-async def test_a_result_that_arrives_after_the_preview_spoils_the_claim(h):
-    h.task.preview("Write a title")
-    await h.until(lambda: h.speculation.offers, "offer")
-    h.desktop.results = ("a: done",)
-    h.task.send(instruction("Write a title"), None)
-    await h.model_called(1)
-
-    assert h.speculation.claims[0][1] != h.speculation.offers[0][1].key
 
 
 @scenario
@@ -1577,43 +1309,6 @@ async def test_an_instruction_after_stop_is_refused_to_the_caller(h):
     await h.finished()
 
     assert h.task.send(instruction("Write a title"), None) is False
-
-
-def test_a_draft_that_read_a_step_result_answers_a_correction_over_the_real_desktop(
-    monkeypatch, task_record
-):
-    fakes = load_fakes(monkeypatch)
-    adapter = fakes.fake_adapter.FakeAdapter()
-    factory = fakes.fake_thin.FakeThinFactory(adapter.order)
-    factory.configure = fakes.fake_thin.FakeThin.ready
-    monkeypatch.setattr(session_module, "make_thin_session", factory)
-    short_wait = {"id": "a", "tool": "wait", "seconds": 0.05}
-    long_wait = {"id": "b", "tool": "wait", "seconds": 0.05}
-
-    async def body():
-        h = Harness(task_record, desktop=Desktop(adapter, ADDRESS), real=True)
-        h.start()
-        h.task.send(instruction("Wait twice"), None)
-        await h.model_called(1)
-        h.model.release(json.dumps({"kind": "submit", "actions": [short_wait, long_wait]}))
-        await h.model_called(2)
-        await h.model_called(3)
-        assert h.model.cancelled == 1
-        h.task.preview("Make it bold")
-        await h.model_called(4)
-        h.task.send(instruction("Make it bold"), None)
-        await h.until(lambda: h.model.cancelled == 2, "the outdated request is cancelled")
-        h.model.release(text_of("ask"))
-        await h.event("question")
-        h.task.stop()
-        await h.finished()
-        return h
-
-    h = asyncio.run(body())
-
-    assert len(h.model.requests) == 4
-    assert "b wait 0.05 s: done" in json.dumps(h.model.requests[3])
-    assert "b wait 0.05 s: done" in json.dumps(h.model.requests[2])
 
 
 class StoppingReply:

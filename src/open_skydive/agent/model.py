@@ -43,7 +43,7 @@ class ModelError(Exception):
 
 class Purpose(StrEnum):
     TURN = "turn"
-    DRAFT = "draft"
+    RECONCILE = "reconcile"
     SUMMARY = "summary"
     VERDICT = "verdict"
 

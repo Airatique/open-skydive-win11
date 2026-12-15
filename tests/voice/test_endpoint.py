@@ -26,8 +26,6 @@ def timings():
         complete_pause_ms=200,
         uncertain_pause_ms=400,
         end_pause_ms=700,
-        draft_min_words=3,
-        draft_interval_ms=350,
         observe_wait_ms=50,
     )
 
@@ -174,12 +172,16 @@ def test_leading_marker_run_is_not_split_apart(endpoint):
     assert endpoint.update(speech("Actually, no wait blue")) == []
 
 
-def test_unfinished_phrase_is_held_until_the_final_update(endpoint, timings):
+def test_unfinished_phrase_is_held_across_the_final_update(endpoint, timings):
     assert endpoint.update(speech("Open the")) == []
     assert pause(endpoint, timings.end_pause_ms * 10) == []
     final = endpoint.update(speech("Open the", final=True))
 
-    assert texts(final) == ["Open the"]
+    assert final == []
+    endpoint.begin(2, permission_open=False)
+    assert texts(endpoint.update(speech("browser", final=True, utterance_id=2))) == [
+        "Open the browser"
+    ]
 
 
 @pytest.mark.parametrize("ending", ["the", "a", "to", "on", "and", "with", "under", "next", "my"])
@@ -329,7 +331,7 @@ def test_final_update_submits_every_remaining_word(endpoint):
     endpoint.update(speech("Make them blue."))
     final = endpoint.update(speech("Make them blue. And then", final=True))
 
-    assert texts(final) == ["And then"]
+    assert final == []
 
 
 def test_repeated_phrase_at_a_later_position_is_a_new_instruction(endpoint):
@@ -549,3 +551,13 @@ def test_pending_holds_the_stable_words_not_yet_submitted(endpoint):
 def test_pending_of_an_unknown_utterance_raises(endpoint):
     with pytest.raises(ValueError, match="did not begin"):
         endpoint.pending(5)
+
+
+@pytest.mark.parametrize("text", ["Um.", "The first one.", "should say.", "make it"])
+def test_fragments_do_not_escape_at_boundaries(endpoint, text):
+    assert endpoint.update(speech(text)) == []
+    assert pause(endpoint, 1000) == []
+    assert endpoint.update(speech(text, final=True)) == []
+    endpoint.begin(2, permission_open=False)
+    result = endpoint.update(speech("Alice", utterance_id=2, final=True))
+    assert texts(result) == ["Alice" if text == "Um." else f"{text} Alice"]

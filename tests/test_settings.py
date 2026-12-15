@@ -22,8 +22,6 @@ FIELD_ENV_NAMES = (
     "COMPLETE_PAUSE_MS",
     "UNCERTAIN_PAUSE_MS",
     "END_PAUSE_MS",
-    "DRAFT_MIN_WORDS",
-    "DRAFT_INTERVAL_MS",
     "OBSERVE_WAIT_MS",
     "SESSIONS_DIR",
     "SESSION_IDLE_S",
@@ -35,8 +33,6 @@ TIMING_ENV = {
     "COMPLETE_PAUSE_MS": "200",
     "UNCERTAIN_PAUSE_MS": "400",
     "END_PAUSE_MS": "700",
-    "DRAFT_MIN_WORDS": "3",
-    "DRAFT_INTERVAL_MS": "350",
     "OBSERVE_WAIT_MS": "50",
 }
 SESSION_ENV = {"SESSIONS_DIR": "tmp/sessions", "SESSION_IDLE_S": "300"}
@@ -91,8 +87,6 @@ def test_timings_carry_every_timing_value(valid_env: pytest.MonkeyPatch):
         complete_pause_ms=200,
         uncertain_pause_ms=400,
         end_pause_ms=700,
-        draft_min_words=3,
-        draft_interval_ms=350,
         observe_wait_ms=50,
     )
 

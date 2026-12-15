@@ -26,7 +26,6 @@ from open_skydive.adapters.mac import InputMonitoringMissing
 from open_skydive.agent.conversation import Conversation
 from open_skydive.agent.model import Model, Verdict
 from open_skydive.agent.reply import load_prompt, reply_schema
-from open_skydive.agent.speculation import Speculation
 from open_skydive.agent.task import CONFIRM_CHOICES, Task
 from open_skydive.app import App
 from open_skydive.desktop import Desktop
@@ -58,8 +57,6 @@ TIMINGS = Timings(
     complete_pause_ms=200,
     uncertain_pause_ms=400,
     end_pause_ms=700,
-    draft_min_words=3,
-    draft_interval_ms=350,
     observe_wait_ms=5,
 )
 
@@ -93,8 +90,6 @@ class FakeTask:
         self.sent = []
         self.decided = []
         self.instructions = []
-        self.previews = []
-        self.preview_discards = 0
         self.refuses = False
         self.stopped = threading.Event()
         self.finished = threading.Event()
@@ -121,12 +116,6 @@ class FakeTask:
             return False
         self.decided.append((question_id, verdict))
         return True
-
-    def preview(self, text):
-        self.previews.append(text)
-
-    def discard_previews(self):
-        self.preview_discards += 1
 
     def emit(self, event):
         self.inbox.put(event)
@@ -488,10 +477,7 @@ def test_the_task_pill_shows_the_first_message_and_every_later_one_in_order(rig)
 
 def test_the_task_pill_includes_spoken_fragments_and_answers(rig, qtbot):
     speak(rig, "Hey, could you please add", utterance_id=1)
-    qtbot.waitUntil(lambda: rig.panel.task == "Hey, could you please add", timeout=5000)
-    rig.tasks[0].emit(FakeEvent("question", "Which?", "q1", ("a", "b")))
-    qtbot.waitUntil(lambda: rig.panel.states[-1] == PanelState.ASKING, timeout=5000)
-
+    assert rig.tasks[0].sent == []
     speak(rig, "a note", utterance_id=2)
     qtbot.waitUntil(lambda: rig.panel.task.endswith("a note"), timeout=5000)
     rig.app.submit("the blue one")
@@ -875,15 +861,14 @@ def test_a_pause_submits_a_likely_complete_instruction_before_the_end_pause(rig)
     assert rig.tasks[0].sent == [("open the notes app", None)]
 
 
-def test_three_stable_words_open_an_early_task_that_previews_without_running(rig):
+def test_speech_opens_a_task_without_sending_partial_words(rig):
     rig.microphone.speech_started.emit(1)
     rig.transcriber.updated.emit(heard("open the"))
-    assert rig.tasks == []
+    assert len(rig.tasks) == 1
 
     rig.transcriber.updated.emit(heard("open the notes", revision=2))
 
     assert len(rig.tasks) == 1
-    assert rig.tasks[0].previews == ["open the notes"]
     assert rig.tasks[0].sent == []
     assert not rig.panel.running
 
@@ -916,17 +901,18 @@ def test_an_early_task_is_released_quietly_when_speech_gives_no_instruction(rig,
     assert app_module.STOP_NOTE not in conversation_text(rig)
 
 
-def test_a_one_word_correction_previews_to_the_running_task(rig):
+def test_a_one_word_correction_goes_to_the_running_task(rig):
     rig.app.submit("draw three rectangles")
     rig.microphone.speech_started.emit(1)
 
     rig.transcriber.updated.emit(heard("green"))
 
     assert len(rig.tasks) == 1
-    assert rig.tasks[0].previews == ["green"]
+    rig.microphone.silence.emit(1, 150, 100)
+    assert rig.tasks[0].sent[-1] == ("green", None)
 
 
-def test_a_permission_answer_never_previews(rig, qtbot):
+def test_a_permission_answer_waits_for_final(rig, qtbot):
     rig.app.submit("send the draft")
     rig.tasks[0].emit(FakeEvent("question", "Send it?", "c1", CONFIRM_CHOICES, confirm=True))
     qtbot.waitUntil(lambda: rig.panel.question[0] == "Send it?", timeout=5000)
@@ -934,7 +920,7 @@ def test_a_permission_answer_never_previews(rig, qtbot):
 
     rig.transcriber.updated.emit(heard("approve it now please"))
 
-    assert rig.tasks[0].previews == []
+    assert len(rig.tasks[0].sent) == 1
 
 
 @pytest.mark.parametrize("spoken", ["Approve.", "Approve, actually no.", "Yes, but later."])
@@ -949,7 +935,7 @@ def test_a_spoken_permission_answer_is_judged_as_a_whole(rig, qtbot, spoken):
     assert answer == (spoken, "c1")
 
 
-def test_muting_drops_unfinished_speech_and_previews_and_the_task_goes_on(rig):
+def test_muting_drops_unfinished_speech_and_the_task_goes_on(rig):
     rig.app.toggle_listening()
     rig.app.submit("draw three rectangles")
     rig.microphone.speech_started.emit(1)
@@ -959,7 +945,6 @@ def test_muting_drops_unfinished_speech_and_previews_and_the_task_goes_on(rig):
     rig.transcriber.updated.emit(heard("make them green", final=True))
 
     assert rig.tasks[0].sent == [("draw three rectangles", None)]
-    assert rig.tasks[0].preview_discards == 1
     assert rig.transcriber.discards == 1
     assert not rig.tasks[0].stopped.is_set()
 
@@ -984,7 +969,7 @@ def test_an_utterance_with_no_words_starts_nothing_and_shows_listening(rig):
 
     rig.transcriber.updated.emit(SpeechUpdate(1, 1, (), (), True, 0.0))
 
-    assert rig.tasks == []
+    assert rig.tasks[0].stopped.is_set()
     assert rig.panel.notices == []
     assert rig.panel.states[-1] == PanelState.LISTENING
 
@@ -1302,8 +1287,8 @@ def test_silent_utterances_are_ignored(rig):
     rig.transcriber.updated.emit(SpeechUpdate(1, 1, (), (), True, 0.0))
     speak(rig, "open notes", utterance_id=2)
 
-    assert len(rig.tasks) == 1
-    assert rig.tasks[0].sent == [("open notes", None)]
+    assert rig.tasks[0].stopped.is_set()
+    assert rig.tasks[1].sent == [("open notes", None)]
 
 
 def test_quit_stops_the_task_and_shuts_everything_down(rig):
@@ -1415,7 +1400,9 @@ def test_speech_transcribed_after_stop_cannot_start_a_new_task(rig):
     rig.microphone.finished.emit(1, b"pcm")
     rig.transcriber.updated.emit(heard("start something", final=True))
 
-    assert rig.tasks == []
+    assert len(rig.tasks) == 1
+    assert rig.tasks[0].stopped.is_set()
+    assert rig.tasks[0].sent == []
     assert rig.transcriber.discards == 1
 
 
@@ -1652,8 +1639,6 @@ def build_stack(qtbot, monkeypatch, tmp_path):
             complete_pause_ms=200,
             uncertain_pause_ms=400,
             end_pause_ms=700,
-            draft_min_words=3,
-            draft_interval_ms=20,
             observe_wait_ms=5,
             sessions_dir=tmp_path / "sessions",
             session_idle_s=SESSION_IDLE_S,
@@ -1669,7 +1654,6 @@ def build_stack(qtbot, monkeypatch, tmp_path):
                 desktop,
                 model,
                 app.conversation,
-                Speculation(model, settings.timings),
                 settings.timings,
                 record,
                 restore_focus=app.restore_focus_from_task,

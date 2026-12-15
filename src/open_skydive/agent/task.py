@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import threading
 import uuid
@@ -28,15 +27,13 @@ from open_skydive.agent.reply import (
     closed_actions,
     parse_reply,
 )
-from open_skydive.agent.speculation import DraftContext
 from open_skydive.desktop import ActionRefused, ApprovalStale
 from open_skydive.session_record import EventKind
 
 if TYPE_CHECKING:
     from open_skydive.agent.conversation import Conversation, Turn
-    from open_skydive.agent.model import Model, ModelReply, TextHandler
+    from open_skydive.agent.model import Model, ModelReply
     from open_skydive.agent.reply import DesktopAction
-    from open_skydive.agent.speculation import Speculation
     from open_skydive.desktop import BatchStep, ConfirmRequest, Desktop, Observation
     from open_skydive.session_record import TaskRecord
     from open_skydive.settings import Timings
@@ -53,7 +50,6 @@ CONFIRM_VERDICTS = (Verdict.APPROVE, Verdict.REJECT)
 REST_SUFFIX = "-rest"
 NO_WAIT_S = 0.0
 MS_PER_S = 1000
-KEY_SEPARATOR = "\0"
 
 
 class Route(StrEnum):
@@ -92,51 +88,10 @@ class _Message:
 
 
 @dataclass(frozen=True)
-class _Claim:
-    text: str
-    version: int
-
-
-@dataclass(frozen=True)
 class _Screen:
     state: str
     jpeg: bytes
     key: str
-
-
-class _Additions:
-    def __init__(self) -> None:
-        self._reset()
-
-    def add_instruction(self, instruction: Instruction, before: int, after: int) -> None:
-        if not self._instructions:
-            self._version_before = before
-        self._instructions.append(instruction)
-        self._version_after = after
-        if instruction.corrects is not None:
-            self._foreign = True
-
-    def add_foreign(self) -> None:
-        self._foreign = True
-
-    def take_claim(self, version: int) -> _Claim | None:
-        instructions, foreign = self._instructions, self._foreign
-        before, after = self._version_before, self._version_after
-        self._reset()
-        if foreign or len(instructions) != 1 or version != after:
-            return None
-        return _Claim(instructions[0].text, before)
-
-    def _reset(self) -> None:
-        self._instructions = []
-        self._version_before = 0
-        self._version_after = 0
-        self._foreign = False
-
-
-def build_key(version: int, observation_key: str, carried: list[str]) -> str:
-    parts = [str(version), observation_key, *carried]
-    return hashlib.sha256(KEY_SEPARATOR.join(parts).encode()).hexdigest()
 
 
 def report_lines(observation: Observation) -> list[str]:
@@ -185,7 +140,6 @@ class Task:
         desktop: Desktop,
         model: Model,
         conversation: Conversation,
-        speculation: Speculation,
         timings: Timings,
         record: TaskRecord,
         *,
@@ -195,7 +149,6 @@ class Task:
         self._record = record
         self._observed: dict | None = None
         self._restore_focus = restore_focus
-        self._speculation = speculation
         self._observe_wait_s = timings.observe_wait_ms / MS_PER_S
         self._confirm: _Confirm | None = None
         self._verdicts: list[tuple[Verdict, _Confirm]] = []
@@ -207,10 +160,8 @@ class Task:
         self._desktop_lock = threading.Lock()
         self._stopped = threading.Event()
         self._inbox: list[_Message] = []
-        self._preview: str | None = None
         self._generation = 0
         self._routed_generation = 0
-        self._additions = _Additions()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_signal = asyncio.Event()
         self._inbox_signal = asyncio.Event()
@@ -253,20 +204,6 @@ class Task:
             self._wake(self._inbox_signal)
             return True
 
-    def preview(self, text: str) -> None:
-        with self._lock:
-            if self._stopped.is_set():
-                return
-            self._preview = text
-            self._wake(self._inbox_signal)
-
-    def discard_previews(self) -> None:
-        with self._lock:
-            self._preview = None
-            loop = self._loop
-        if loop is not None:
-            loop.call_soon_threadsafe(self._speculation.discard)
-
     def stop(self) -> None:
         with self._lock:
             if self._stopped.is_set():
@@ -286,7 +223,7 @@ class Task:
             self._loop = asyncio.get_running_loop()
             if self._stopped.is_set():
                 self._stop_signal.set()
-            if self._inbox or self._preview is not None:
+            if self._inbox:
                 self._inbox_signal.set()
         driver = asyncio.create_task(self._drive())
         failure: Exception | None = None
@@ -300,7 +237,6 @@ class Task:
         finally:
             self._close_intake()
             driver.cancel()
-            self._speculation.discard()
             release = self._request_release(stop_batch=True)
             await self._cancel_compression()
             release_failure = await asyncio.to_thread(release.exception)
@@ -365,7 +301,6 @@ class Task:
 
     async def _play(self) -> None:
         while not self._ended:
-            await self._serve_preview()
             if self._question is not None or not self._has_input:
                 await self._guard(self._wait_activity())
                 self._route_messages()
@@ -395,21 +330,6 @@ class Task:
         self._record_observation(observation)
         self._track_confirm(observation)
         return observation
-
-    async def _serve_preview(self) -> None:
-        with self._lock:
-            text, self._preview = self._preview, None
-        if text is None:
-            return
-        observation = await self._observe(NO_WAIT_S)
-        screen = await self._call(self._read_screen, observation)
-        known = [*self._in_flight, *self._carried]
-        news = report_lines(observation)
-        self._carried += news
-        key = build_key(self._conversation.version, screen.key, [*known, *news])
-        state = "\n".join([screen.state, *known])
-        context = DraftContext(self._conversation.fork(), state, screen.jpeg, key)
-        self._speculation.offer(text, context, active=self._has_input)
 
     def _record_observation(self, observation: Observation) -> None:
         fields = observation_fields(observation)
@@ -484,7 +404,6 @@ class Task:
                 if self._stopped.is_set() or self._intake_closed:
                     return
                 self._conversation.compress(prefix, summary)
-            self._speculation.discard()
         except ModelError as error:
             self._emit(TaskEvent("error", f"History compression failed: {error}"))
         finally:
@@ -495,7 +414,6 @@ class Task:
         screen = await self._call(self._read_screen, observation)
         carried, self._carried = self._carried, []
         self._in_flight = [*carried, *report_lines(observation)]
-        claim = self._take_claim(screen)
         self._checking = observation.running and not self._input_unanswered and not self._owes_turn
         flags = (self._input_unanswered, self._owes_turn)
         self._input_unanswered = False
@@ -507,7 +425,9 @@ class Task:
         idle = not observation.running and observation.held is None
         self._stream = _Stream(observation, {}) if idle else None
         on_text = None if self._stream is None else self._take_streamed
-        text = await self._await_reply(self._request_reply(messages, claim, on_text), generation)
+        text = await self._await_reply(
+            self._model.complete(messages, Purpose.TURN, on_text), generation
+        )
         in_flight, self._in_flight = self._in_flight, []
         if text is None:
             logger.info("model request superseded")
@@ -517,23 +437,6 @@ class Task:
                 self._owes_turn = True
             self._carried = [*in_flight, *self._carried]
         return text
-
-    def _take_claim(self, screen: _Screen) -> tuple[str, str] | None:
-        claim = self._additions.take_claim(self._conversation.version)
-        if claim is None:
-            return None
-        return claim.text, build_key(claim.version, screen.key, self._in_flight)
-
-    async def _request_reply(
-        self, messages: list[dict], claim: tuple[str, str] | None, on_text: TextHandler | None
-    ) -> ModelReply:
-        if claim is not None:
-            drafted = await self._speculation.claim(*claim)
-            if drafted is not None:
-                logger.info("model reply taken from the draft")
-                self._record.event(EventKind.DRAFT_CLAIMED, claim=claim[0], text=drafted.text)
-                return drafted
-        return await self._model.complete(messages, Purpose.TURN, on_text)
 
     async def _take_streamed(self, text: str) -> None:
         stream = self._stream
@@ -592,7 +495,6 @@ class Task:
                     return None
                 if request.done():
                     return request.result()
-                await self._serve_preview()
         finally:
             request.cancel()
 
@@ -825,13 +727,10 @@ class Task:
         self._record_route(
             message, Route.INSTRUCTION if instruction.corrects is None else Route.CORRECTION
         )
-        before = self._conversation.version
         self._conversation.add_instruction(instruction)
-        self._additions.add_instruction(instruction, before, self._conversation.version)
 
     def _answer_question(self, instruction: Instruction, question_id: str) -> None:
         self._conversation.add_answer(instruction, question_id)
-        self._additions.add_foreign()
         self._emit(TaskEvent("answer_accepted", instruction.text, question_id))
         self._question = None
 
@@ -939,7 +838,7 @@ class Task:
 
     def _input_pending(self) -> bool:
         with self._lock:
-            return bool(self._inbox) or bool(self._picked) or self._preview is not None
+            return bool(self._inbox) or bool(self._picked)
 
     async def _call(self, function, *args):
         return await self._guard(asyncio.to_thread(function, *args))
