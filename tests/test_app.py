@@ -1839,6 +1839,7 @@ def dexter(monkeypatch):
 
     def configure(thin):
         thin.ready()
+        thin.play = SimpleNamespace(input_sent=True)
         thin.ends_with = PointerHow.COMPLETE
 
     factory.configure = configure
@@ -1851,7 +1852,7 @@ def typed(dexter):
 
 
 def real_desktop(dexter):
-    return lambda: Desktop(dexter.adapter, ServerAddress("ws://127.0.0.1:8765/ws", None), 1.0)
+    return lambda: Desktop(dexter.adapter, ServerAddress("ws://127.0.0.1:8765/ws", None), 1.0, 4, 3)
 
 
 def test_a_typed_task_runs_a_batch_on_dexters_real_player(build_stack, dexter, qtbot):

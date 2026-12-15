@@ -142,7 +142,7 @@ class Rig:
         self.factory.configure = fakes.fake_thin.FakeThin.ready
         monkeypatch.setattr(session_module, "make_thin_session", self.factory)
         self.screen = self.adapter.fake_desktop
-        self.desktop = Desktop(self.adapter, ADDRESS, 1.0)
+        self.desktop = Desktop(self.adapter, ADDRESS, 1.0, 4, 3)
 
     @property
     def thin(self):
@@ -167,6 +167,7 @@ class Rig:
 def rig(monkeypatch):
     made = Rig(load_fakes(monkeypatch), monkeypatch)
     made.desktop.open()
+    made.thin.play = SimpleNamespace(input_sent=True)
     yield made
     made.desktop.close()
 
@@ -175,6 +176,42 @@ def submit(rig: Rig, *actions) -> object:
     observation = rig.desktop.observe(WAIT_S)
     rig.desktop.apply(Submit(kind="submit", actions=list(actions)), observation)
     return observation
+
+
+@pytest.mark.parametrize(
+    ("how", "attempts"),
+    [
+        (PointerHow.TIMED_OUT, 5),
+        (PointerHow.COMPLETE, 4),
+        (PointerHow.IMPOSSIBLE, 1),
+        (PointerHow.RELEASED, 1),
+    ],
+)
+def test_pointer_without_input_holds_the_queue_after_retries(rig, how, attempts):
+    rig.thin.play.input_sent = False
+    rig.thin.ends_with = how
+    submit(rig, pointer("a", "Click the title field"), typing("b", "Draft"))
+    news = rig.settle()
+    assert rig.thin.end_rules == [EndRule.STATUS] * attempts
+    assert news.last.held == "a"
+    assert news.last.pending == ("b",)
+    assert rig.typed() == []
+
+
+def test_pointer_retries_have_separate_limits_and_type_once(rig, monkeypatch):
+    outcomes = iter([PointerHow.TIMED_OUT] * 4 + [PointerHow.COMPLETE] * 4)
+    play = rig.thin.play_pointer
+
+    def attempt(*args):
+        rig.thin.ends_with = next(outcomes)
+        rig.thin.play = SimpleNamespace(input_sent=len(rig.thin.end_rules) == 7)
+        return play(*args)
+
+    monkeypatch.setattr(rig.thin, "play_pointer", attempt)
+    submit(rig, pointer("a", "Click the title field"), typing("b", "Draft"))
+    assert rig.settle().last.held is None
+    assert len(rig.thin.end_rules) == 8
+    assert rig.typed() == list("Draft")
 
 
 def test_a_completed_pointer_lets_the_typing_after_it_run_once(rig):
@@ -201,6 +238,7 @@ def test_a_pointer_that_fails_holds_the_typing_after_it(rig, how):
     assert news.last.held == "a"
     assert news.last.pending == ("b",)
     assert news.last.running is False
+    assert rig.thin.end_rules == [EndRule.STATUS]
     assert any(how.value in line and line.startswith("a pointer") for line in news.results)
     assert "held at a" in news.last.state
 

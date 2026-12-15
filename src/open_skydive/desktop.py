@@ -107,18 +107,8 @@ def refusing_bad_actions() -> Generator[None]:
 class PointerFailed(Exception):
     def __init__(self, instruction: str, end: PointerEnd) -> None:
         self.end = end
-        super().__init__(
-            f"the pointer ended {end.how.value} after {end.seconds:g} s: {instruction}"
-        )
-
-
-@dataclass(frozen=True)
-class StatusPointer(Pointer):
-    def run(self, controls, stopped: threading.Event) -> PointerEnd:
-        end = super().run(controls, stopped)
-        if end.how in UNDONE_POINTER_ENDS:
-            raise PointerFailed(self.instruction, end)
-        return end
+        reason = "without a press or scroll" if end.how is PointerHow.COMPLETE else end.how.value
+        super().__init__(f"the pointer ended {reason} after {end.seconds:g} s: {instruction}")
 
 
 class TypingHold:
@@ -143,12 +133,37 @@ class TypingHeld(Exception):
 
 
 @dataclass(frozen=True)
-class HeldPointer(StatusPointer):
+class HeldPointer(Pointer):
     hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    timeout_retries: int = field(kw_only=True)
+    idle_replays: int = field(kw_only=True)
 
     def run(self, controls, stopped: threading.Event) -> PointerEnd:
-        self.hold.wait(stopped)
-        return super().run(controls, stopped)
+        left = {PointerHow.TIMED_OUT: self.timeout_retries, PointerHow.COMPLETE: self.idle_replays}
+        seconds = 0.0
+        while True:
+            self.hold.wait(stopped)
+            if stopped.is_set():
+                return PointerEnd(PointerHow.STOPPED, seconds)
+            end = super().run(controls, stopped)
+            seconds += end.seconds
+            if end.how not in left or controls.session.play.input_sent or not left[end.how]:
+                break
+            left[end.how] -= 1
+            logger.info(
+                "pointer %s retry after %s without input, %d retries left for this outcome",
+                self.id,
+                end.how.value,
+                left[end.how],
+            )
+        return self.finish(PointerEnd(end.how, seconds), controls)
+
+    def finish(self, end: PointerEnd, controls) -> PointerEnd:
+        if end.how in UNDONE_POINTER_ENDS:
+            raise PointerFailed(self.instruction, end)
+        if end.how is PointerHow.COMPLETE and not controls.session.play.input_sent:
+            raise PointerFailed(self.instruction, end)
+        return end
 
 
 @dataclass(frozen=True)
@@ -436,7 +451,16 @@ def area_of(look: Look, frame: Frame) -> Rect:
 
 
 class Desktop:
-    def __init__(self, adapter: Adapter, address: ServerAddress, pointer_timeout_s: float) -> None:
+    def __init__(
+        self,
+        adapter: Adapter,
+        address: ServerAddress,
+        pointer_timeout_s: float,
+        pointer_retries: int,
+        idle_replays: int,
+    ) -> None:
+        self.pointer_retries = pointer_retries
+        self.idle_replays = idle_replays
         self.pointer_timeout_s = pointer_timeout_s
         self.adapter = adapter
         self.address = address
@@ -761,6 +785,8 @@ ACTIONS = {
         r.instruction,
         d,
         timeout_s=desktop.pointer_timeout_s,
+        timeout_retries=desktop.pointer_retries,
+        idle_replays=desktop.idle_replays,
         end=EndRule.STATUS,
         id=r.id,
         hold=desktop.typing,

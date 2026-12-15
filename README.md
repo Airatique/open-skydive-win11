@@ -64,7 +64,9 @@ The default `DEXTER_SERVER_URL` in `.env.example` points to this server. The MLX
 - `OPENAI_MODEL` is the model name or gateway alias. The model must accept screenshots.
 - `OPENAI_MODEL_PARAMS` is a JSON object of extra request fields. It cannot hold `model`, `input`, `store`, `include` or `text`.
 - `DEXTER_SERVER_URL` is the Dexter-1 server. `DEXTER_API_KEY` is its key. An `https://` address needs a key.
-- `DEXTER_POINTER_TIMEOUT_S` limits each Dexter pointer action to one second by default. A timeout holds the queue for the agent to check the screen.
+- `DEXTER_POINTER_TIMEOUT_S` limits each pointer attempt to one second by default.
+- `DEXTER_POINTER_RETRIES` allows four retries after a timeout with no press or scroll.
+- `DEXTER_IDLE_REPLAYS` allows three retries when Dexter reports completion without a press or scroll. The queue pauses if retries run out. A press or scroll prevents any automatic retry.
 - `COMPACT_TOKENS` sets the input token threshold for summarizing older history. The example uses 150000. Choose a value below your model's context limit with room for a screenshot and a reply. The provider must report input usage for automatic compression.
 - `KEEP_TURNS` keeps the newest complete exchanges intact. The example keeps four. Each summary adds a request to the same endpoint.
 - `SPEECH_MODEL` is the Hugging Face id of the Parakeet speech model. The default, `mlx-community/parakeet-tdt-0.6b-v2`, hears English. The first start downloads it, about 2.4 GB.
