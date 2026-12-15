@@ -1955,7 +1955,7 @@ def test_dexter_starts_the_first_instruction_while_speech_goes_on(build_stack, q
     assert not any("Make them" in text for text in stack.endpoint.user_texts(0))
 
 
-def test_a_spoken_correction_replaces_the_request_in_flight_and_keeps_the_order(build_stack, qtbot):
+def test_a_spoken_correction_keeps_the_request_in_flight_and_keeps_the_order(build_stack, qtbot):
     replies = [{"kind": "continue"}, {"kind": "say", "text": "Green it is."}]
     stack = build_stack(replies, StubDesktop)
     stack.endpoint.gates[0] = threading.Event()
@@ -1969,7 +1969,7 @@ def test_a_spoken_correction_replaces_the_request_in_flight_and_keeps_the_order(
     )
     qtbot.waitUntil(lambda: "Green it is." in stack.notices(), timeout=10000)
 
-    assert stack.endpoint.cancelled == 1
+    assert stack.endpoint.cancelled == 0
     second = "\n".join(stack.endpoint.user_texts(1))
     assert second.index("Make them blue.") < second.index("Actually, green.")
 

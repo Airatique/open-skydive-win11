@@ -1972,3 +1972,50 @@ async def test_an_unclear_answer_is_no_verdict_and_reaches_the_agent(h):
     assert h.desktop.verdicts == []
     assert h.conversation.users[-1] == ("What does it send?", None)
     assert any(e.kind == "progress" and "yes or no" in e.text for e in h.events)
+
+
+@scenario
+async def test_work_starts_during_recorded_speech(h):
+    words = ["I need two boxes.", "One green, one red.", "The first one should say Alice."]
+    for count, text in enumerate(words, 1):
+        h.task.send(instruction(text), None)
+        await h.model_called(count)
+    assert h.model.in_flight == 3
+    assert h.model.cancelled == 0
+    assert h.conversation.user_counts == [1, 2, 3]
+    actions = [
+        {"id": name, "plan_item_id": name, "tool": "pointer", "instruction": outcome}
+        for name, outcome in zip(
+            ["left", "right", "green", "red", "label"],
+            [
+                "Draw left box",
+                "Draw right box",
+                "Color left green",
+                "Color right red",
+                "Label left Alice",
+            ],
+            strict=True,
+        )
+    ]
+    plan = [
+        {
+            "id": a["id"],
+            "item": a["instruction"],
+            "done": False,
+            "instruction_ids": [instruction(words[i]).instruction_id],
+        }
+        for a, i in zip(actions, [0, 0, 1, 1, 2], strict=True)
+    ]
+    for index, end in enumerate([2, 4, 5]):
+        h.model.waiting[index].set_result(
+            json.dumps({"kind": "submit", "plan": plan[:end], "actions": actions[:end]})
+        )
+        if not index:
+            await h.event("acting")
+            assert h.model.in_flight == 2
+    await h.model_called(4)
+    h.model.waiting[3].set_result(json.dumps({"kind": "edit", "plan": plan, "set": actions[2:]}))
+    await h.until(lambda: len(h.desktop.applied()) == 2, "color and label edits")
+    first, edit = h.desktop.applied()
+    assert [a.id for a in first.actions + edit.set_] == [a["id"] for a in actions]
+    assert h.model.cancelled == 0
