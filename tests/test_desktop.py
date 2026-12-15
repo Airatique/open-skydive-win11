@@ -1652,6 +1652,7 @@ def test_the_idle_timeout_counts_from_the_first_answer_of_a_slow_model(rig, monk
         clock.now += 2
         assert not stopped.is_set()
         rig.thin.desktop.apply(HOVER)
+        assert stopped.deadline == clock.now + 1
         clock.now += 0.5
         rig.thin.desktop.apply(PRESS)
         return result
@@ -1680,6 +1681,7 @@ def test_drag_can_continue_after_the_idle_deadline_inside_a_clipped_window(rig, 
 
     def run(instruction, view, timeout, stopped, end):
         result = play(instruction, view, timeout, stopped, end)
+        stopped.answered()
         stopped.deadline -= 1
         assert not stopped.is_set()
         rig.thin.desktop.apply(MouseCommand(ScreenPoint(140, 90), True, False, 0))
