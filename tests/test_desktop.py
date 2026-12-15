@@ -293,27 +293,18 @@ def test_an_edit_refuses_the_playing_step_and_places_the_rest_once(rig):
     assert rig.typed() == list("AB") + list("EF") + list("GH")
 
 
-def test_an_edit_after_the_batch_ended_refuses_old_ids_and_submits_new_ones(rig):
+def test_an_ended_batch_refuses_edits_and_stream_tails(rig):
     submit(rig, typing("a", "AB"))
     done = rig.settle().last
 
-    rig.desktop.apply(edit([typing("a", "XX"), typing("b", "CD")], []), done)
-    rig.desktop.apply(edit([], ["a"]), done)
-    news = rig.settle()
+    with pytest.raises(ActionRefused, match="ended"):
+        rig.desktop.apply(edit([typing("a", "XX"), typing("b", "CD")], []), done)
+    with pytest.raises(ActionRefused, match="ended"):
+        rig.desktop.append_actions([typing("c", "EF")], done)
+    with pytest.raises(ActionRefused, match="ended"):
+        rig.desktop.apply(edit([], ["a"]), done)
 
-    assert rig.typed() == list("AB") + list("CD")
-    assert news.refusals == [
-        "set a: it already ended. Give it a new id to play it again",
-        "remove a: it already ended",
-    ]
-
-
-def test_an_edit_that_removes_an_unknown_id_raises(rig):
-    submit(rig, typing("a", "AB"))
-    done = rig.settle().last
-
-    with pytest.raises(ActionRefused, match="nope"):
-        rig.desktop.apply(edit([], ["nope"]), done)
+    assert rig.typed() == list("AB")
 
 
 def test_every_action_kind_reaches_the_desktop_in_screen_points(rig):
@@ -686,7 +677,7 @@ def test_the_board_keeps_done_steps_in_order_across_batches(rig):
     observation = submit(rig, pointer("a", "Click the title field"), typing("b", "Draft"))
     rig.settle()
 
-    rig.desktop.append_actions([typing("c", "!")], observation)
+    rig.desktop.submit_actions([typing("c", "!")], observation)
     rig.settle()
 
     assert rig.desktop.board() == (
@@ -1318,37 +1309,6 @@ def test_results_survive_a_frame_fetch_that_fails_after_the_report(rig, monkeypa
 
     assert later.results == ("a type 'AB': done",)
     assert len(later.refusals) == 1
-
-
-def test_late_refusals_survive_an_observation_that_fails_to_build(rig, monkeypatch):
-    submit(rig, typing("a", "AB"))
-    rig.settle()
-    rig.desktop.late_refusals.append(Refusal("remove", "q", RefusalReason.ENDED))
-    feed_reports(rig, monkeypatch, crafted_report(rig, pending=["unknown"]), crafted_report(rig))
-
-    with pytest.raises(KeyError):
-        rig.desktop.observe(WAIT_S)
-    later = rig.desktop.observe(WAIT_S)
-
-    assert later.refusals == ("remove q: it already ended",)
-    assert rig.desktop.late_refusals == []
-
-
-def test_a_new_late_refusal_added_during_an_observe_is_kept(rig, monkeypatch):
-    submit(rig, typing("a", "AB"))
-    rig.settle()
-    rig.desktop.late_refusals.append(Refusal("remove", "q", RefusalReason.ENDED))
-
-    def report(wait_s):
-        rig.desktop.late_refusals.append(Refusal("remove", "r", RefusalReason.ENDED))
-        return crafted_report(rig)
-
-    monkeypatch.setattr(rig.desktop.session, "report", report)
-    first = rig.desktop.observe(WAIT_S)
-    monkeypatch.setattr(rig.desktop.session, "report", lambda wait_s: crafted_report(rig))
-    second = rig.desktop.observe(WAIT_S)
-
-    assert len(first.refusals) + len(second.refusals) == 2
 
 
 def playing_report(rig, seconds):

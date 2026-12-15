@@ -48,16 +48,19 @@ class Conversation:
     def version(self) -> int:
         return self._version
 
-    def add_instruction(self, instruction: Instruction) -> None:
+    def add_instruction(self, instruction: Instruction, seq: int | None = None) -> None:
         with self._lock:
             self._require_new(instruction)
             if instruction.corrects is None:
                 self.add_user(instruction.text, None)
             else:
                 self._add_correction(instruction)
+            self._number_instruction(seq)
             self._instruction_texts[instruction.instruction_id] = instruction.text
 
-    def add_answer(self, instruction: Instruction, question_id: str) -> None:
+    def add_answer(
+        self, instruction: Instruction, question_id: str, seq: int | None = None
+    ) -> None:
         with self._lock:
             self._require_new(instruction)
             if instruction.corrects is not None:
@@ -65,7 +68,13 @@ class Conversation:
                     f"the revision {instruction.instruction_id} cannot answer a question"
                 )
             self.add_user(instruction.text, question_id)
+            self._number_instruction(seq)
             self._instruction_texts[instruction.instruction_id] = instruction.text
+
+    def _number_instruction(self, seq: int | None) -> None:
+        if seq is not None:
+            turn = self._turns[-1]
+            self._turns[-1] = Turn("user", f"Instruction {seq}: {turn.text}")
 
     def _require_new(self, instruction: Instruction) -> None:
         if instruction.instruction_id in self._instruction_texts:

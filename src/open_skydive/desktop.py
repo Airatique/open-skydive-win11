@@ -54,10 +54,10 @@ from pydantic import BaseModel
 from vla_client.session import EndRule, PointerEnd, PointerHow
 from vla_protocol import Rect
 
-from open_skydive.agent.reply import DesktopAction
+from open_skydive.agent.reply import DesktopAction, Edit
 
 if TYPE_CHECKING:
-    from open_skydive.agent.reply import Edit, Look, Submit
+    from open_skydive.agent.reply import Look, Submit
 
 logger = logging.getLogger(__name__)
 
@@ -446,7 +446,6 @@ class Desktop:
         self.batches: list[Batch] = []
         self.described: dict[str, str] = {}
         self.labels: dict[str, str] = {}
-        self.late_refusals: list[Refusal] = []
         self.unread_events: list[Event] = []
         self.reader = threading.Lock()
         self.gates: list[Gate] = []
@@ -578,10 +577,7 @@ class Desktop:
     def build_observation(
         self, session: DexterSession, report: Report, events: list[Event], results: list[str]
     ) -> Observation:
-        with self.guard:
-            late = list(self.late_refusals)
-        refusals = [refusal_line(item) for item in late]
-        refusals += [refusal_line(e) for e in events if isinstance(e, Refusal)]
+        refusals = [refusal_line(e) for e in events if isinstance(e, Refusal)]
         held = None if report.held is None else report.held.id
         display = session.displays()[0]
         view = self.view_of(display)
@@ -601,8 +597,6 @@ class Desktop:
         )
         if observation.results or observation.refusals or not observation.running:
             observation.capture()
-        with self.guard:
-            del self.late_refusals[: len(late)]
         return observation
 
     def steps_of(self, report: Report, held: str | None) -> tuple[BatchStep, ...]:
@@ -610,7 +604,9 @@ class Desktop:
             playing = [] if report.active is None else [report.active.step.id]
             queued = [step_id for step_id in report.pending if step_id != held]
             return tuple(
-                BatchStep(step_id, self.labels[step_id], "playing" if step_id in playing else "queued")
+                BatchStep(
+                    step_id, self.labels[step_id], "playing" if step_id in playing else "queued"
+                )
                 for step_id in playing + queued
             )
 
@@ -627,7 +623,9 @@ class Desktop:
                 states[progress.active.step.id] = "playing"
             for step in progress.pending:
                 states[step.id] = "queued"
-        return tuple(BatchStep(step_id, labels[step_id], state) for step_id, state in states.items())
+        return tuple(
+            BatchStep(step_id, labels[step_id], state) for step_id, state in states.items()
+        )
 
     def playing_line(self, report: Report) -> str:
         active = report.active
@@ -688,7 +686,7 @@ class Desktop:
             case "submit":
                 self.submit_actions(reply.actions, observation)
             case "edit":
-                self.change_batch(reply.set_, reply.remove, observation)
+                self.apply_check(reply, observation)
             case _:
                 raise TypeError(f"apply takes a submit or an edit, got {reply.kind!r}")
 
@@ -701,26 +699,12 @@ class Desktop:
                 self.describe(replies)
 
     def append_actions(self, replies: list[DesktopAction], observation: Observation) -> None:
-        self.change_batch(replies, [], observation)
-
-    def change_batch(
-        self, replies: list[DesktopAction], remove: list[str], observation: Observation
-    ) -> None:
-        session = self.require_open()
-        with refusing_bad_actions():
-            actions = self.convert(session, replies, observation)
-            self.revise(session, Change(tuple(actions), tuple(remove)), replies)
+        self.apply_check(Edit(kind="edit", set=replies), observation)
 
     def start_batch(self, batch: Batch) -> None:
         with self.guard:
             self.batch = batch
             self.batches.append(batch)
-
-    def revise(self, session: DexterSession, change: Change, replies: list[DesktopAction]) -> None:
-        with self.guard:
-            if self.batch is not None and self.edit_batch(self.batch, change, replies):
-                return
-            self.submit_after_end(session, change, replies)
 
     def edit_batch(self, batch: Batch, change: Change, replies: list[DesktopAction]) -> bool:
         try:
@@ -730,28 +714,6 @@ class Desktop:
         refused = {item.id for item in result.refused if item.kind == "set"}
         self.describe([item for item in replies if item.id not in refused])
         return True
-
-    def submit_after_end(
-        self, session: DexterSession, change: Change, replies: list[DesktopAction]
-    ) -> None:
-        with self.guard:
-            refusals: list[Refusal] = []
-            for step_id in change.remove:
-                if step_id not in self.described:
-                    raise ValueError(
-                        f"remove names {step_id!r}, which is not an action of this session"
-                    )
-                refusals.append(Refusal("remove", step_id, RefusalReason.ENDED))
-            fresh = []
-            for action, reply in zip(change.set, replies, strict=True):
-                if action.id in self.described:
-                    refusals.append(Refusal("set", action.id, RefusalReason.ENDED))
-                else:
-                    fresh.append((action, reply))
-            if fresh:
-                self.start_batch(session.submit([action for action, _ in fresh]))
-                self.describe([reply for _, reply in fresh])
-            self.late_refusals += refusals
 
     def text_of(self, step_id: str) -> str:
         with self.guard:

@@ -250,10 +250,10 @@ class FakeConversation:
         self.users.append((text, question_id))
         self.version += 1
 
-    def add_instruction(self, instruction):
+    def add_instruction(self, instruction, seq):
         self.add_user(instruction.text, None)
 
-    def add_answer(self, instruction, question_id):
+    def add_answer(self, instruction, question_id, seq):
         self.add_user(instruction.text, question_id)
 
     def add_reply(self, reply, state=None):

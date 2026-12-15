@@ -14,7 +14,7 @@ from dexter_client import StaleFrame, UserTookControl
 
 from open_skydive.agent.conversation import Instruction
 from open_skydive.agent.model import ModelError, Purpose, Verdict
-from open_skydive.agent.plan import Plan, Resolution, Snapshot
+from open_skydive.agent.plan import Conflict, Plan, Resolution, Snapshot
 from open_skydive.agent.reply import (
     Ask,
     Continue,
@@ -27,6 +27,7 @@ from open_skydive.agent.reply import (
     Submit,
     action_ids,
     parse_reply,
+    proposed_actions,
     streamed_submit,
 )
 from open_skydive.desktop import ActionRefused, ApprovalStale
@@ -124,7 +125,7 @@ class _Call:
     messages: list[dict]
     feedback: int
     owed: bool
-    conflicts: list[str] | None
+    conflicts: list[Conflict] | None
     taken: dict[str, DesktopAction] = field(default_factory=dict)
     failure: str | None = None
     result: ModelReply | None = None
@@ -184,7 +185,7 @@ class Task:
         self._accepted: list[_Message] = []
         self._instructions: list[Instruction] = []
         self._plan = Plan()
-        self._conflicts: list[str] = []
+        self._conflicts: list[Conflict] = []
         self._running = False
         self._ended_batch = False
         self._refresh = False
@@ -357,21 +358,31 @@ class Task:
         return observation
 
     def _can_reconcile(self) -> bool:
-        return bool(self._conflicts) and not any(call.conflicts for call in self._calls.values())
+        return (
+            self._question is None
+            and bool(self._conflicts)
+            and not any(call.conflicts for call in self._calls.values())
+        )
 
     async def _schedule(self, observation: Observation) -> None:
         self._route_messages()
         await self._answer_confirm()
         pending, self._accepted = self._accepted, []
         for message in pending:
-            self._add_message(message)
             self._instructions.append(message.instruction)
+            self._add_message(message)
             await self._launch(observation)
         if self._question is not None or not self._instructions:
             return
         if self._can_reconcile():
             conflicts, self._conflicts = self._conflicts, []
-            await self._launch(observation, conflicts)
+            remaining = [
+                c
+                for c in conflicts
+                if self._plan.resolve(c.reply, c.base, c.seq) != Resolution.COVERED
+            ]
+            if remaining:
+                await self._launch(observation, remaining)
         elif not pending and self._needs_check(observation):
             await self._launch(observation)
 
@@ -384,7 +395,9 @@ class Task:
             return not any(call.checking or call.taken for call in self._calls.values())
         return True
 
-    async def _launch(self, observation: Observation, conflicts: list[str] | None = None) -> None:
+    async def _launch(
+        self, observation: Observation, conflicts: list[Conflict] | None = None
+    ) -> None:
         screen = await self._call(self._read_screen, observation)
         self._counter += 1
         seq = len(self._instructions)
@@ -395,7 +408,7 @@ class Task:
         if conflicts:
             state += (
                 "\nReconcile these unexecuted proposals against the current screen:\n"
-                + "\n".join(conflicts)
+                + "\n".join(c.describe() for c in conflicts)
             )
         messages = self._conversation.messages(state, screen.jpeg)
         call = _Call(
@@ -489,7 +502,7 @@ class Task:
         self._add_reply(result, call.state)
 
     def _resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
-        if self._question is not None:
+        if self._question is not None or call.base.batch < self._plan.closed_batch:
             return Resolution.COVERED
         if not isinstance(reply, Submit | Edit):
             return self._control_resolution(call, reply, current)
@@ -497,7 +510,7 @@ class Task:
         if call.taken and call.base.revision != self._plan.revision:
             resolution = Resolution.RECONCILE
         if resolution == Resolution.RECONCILE:
-            self._conflicts.append(reply.model_dump_json(by_alias=True))
+            self._conflicts.append(Conflict(call.id, call.seq, call.base, reply))
         return resolution
 
     def _control_resolution(self, call: _Call, reply: Reply, current: Observation) -> Resolution:
@@ -533,6 +546,7 @@ class Task:
         if current.running or current.held:
             await self._call(self._desktop.stop_batch)
             self._withdraw_confirm()
+            self._plan.close_batch()
         self._owes_turn = True
 
     def _refuse_reply(self, note: str) -> None:
@@ -609,6 +623,7 @@ class Task:
     async def _on_ask(self, reply: Ask, observation: Observation) -> None:
         await self._call(self._desktop.stop_batch)
         self._withdraw_confirm()
+        self._plan.close_batch()
         self._question = uuid.uuid4().hex
         self._emit(TaskEvent("question", reply.text, self._question, tuple(reply.choices)))
 
@@ -627,6 +642,8 @@ class Task:
 
     async def _forward(self, call: _Call, reply: Submit) -> None:
         taken = len(call.taken)
+        if taken and reply.plan != list(call.base.items.values()):
+            raise ActionRefused("The plan changed after streaming began.")
         if list(call.taken.values()) != reply.actions[:taken]:
             raise ActionRefused(
                 f"The streamed actions already play. Your reply changed them: {', '.join(call.taken)}"
@@ -638,7 +655,8 @@ class Task:
         if used:
             raise ActionRefused(f"These ids were used before: {', '.join(used)}")
         await self._call(self._send_streamed, fresh, call.observation, not taken)
-        self._plan.accept(reply.model_copy(update={"actions": fresh}), call.base, call.seq)
+        portion = Edit(kind="edit", set=fresh) if taken else reply
+        self._plan.accept(portion, call.base, call.seq)
         call.base = self._plan.snapshot()
         call.taken.update({action.id: action for action in fresh})
         self._refresh = True
@@ -648,50 +666,17 @@ class Task:
         if call.taken and isinstance(reply, Submit):
             await self._forward(call, reply)
         else:
-            problem = self._step_problem(reply, current)
+            problem = self._plan.step_problem(
+                reply, current.pending, current.held, running=current.running
+            )
             if problem:
                 raise ActionRefused(problem)
             if isinstance(reply, Edit) and not current.running and current.held is None:
                 raise ActionRefused("The batch ended. Verify the current screen.")
             await self._call(self._apply_unless_stopped, reply, call.observation)
-            self._record.event(EventKind.ACTIONS_APPLIED, ids=self._step_ids(reply))
+            self._record.event(EventKind.ACTIONS_APPLIED, ids=action_ids(proposed_actions(reply)))
             self._refresh = True
-        self._emit(TaskEvent("acting", f"Sent {len(self._step_ids(reply))} steps."))
-
-    def _step_problem(self, reply: Submit | Edit, observation: Observation) -> str | None:
-        used = [i for i in self._step_ids(reply) if i in self._plan.sent]
-        if isinstance(reply, Submit):
-            return self._submit_problem(used, observation)
-        return self._edit_problem(used, observation)
-
-    @staticmethod
-    def _submit_problem(used: list[str], observation: Observation) -> str | None:
-        if observation.held is not None:
-            return (
-                f"Nothing was sent: a batch is held at {observation.held}. "
-                "Use edit to rewrite or remove it, or stop_batch."
-            )
-        if observation.running:
-            return "Nothing was sent: a batch is running. Use edit to add steps."
-        if used:
-            return f"Nothing was sent: these ids were used before: {', '.join(used)}. Use new ids."
-        return None
-
-    @staticmethod
-    def _edit_problem(used: list[str], observation: Observation) -> str | None:
-        editable = {*observation.pending, observation.held}
-        started = [i for i in used if i not in editable]
-        if started:
-            return (
-                f"Nothing was sent: these steps already started or ended: {', '.join(started)}. "
-                "Send them again with new ids."
-            )
-        return None
-
-    @staticmethod
-    def _step_ids(reply: Submit | Edit) -> list[str]:
-        actions = reply.actions if isinstance(reply, Submit) else reply.set_
-        return action_ids(actions)
+        self._emit(TaskEvent("acting", f"Sent {len(action_ids(proposed_actions(reply)))} steps."))
 
     @staticmethod
     def _read_screen(observation: Observation) -> _Screen:
@@ -762,10 +747,10 @@ class Task:
         self._record_route(
             message, Route.INSTRUCTION if instruction.corrects is None else Route.CORRECTION
         )
-        self._conversation.add_instruction(instruction)
+        self._conversation.add_instruction(instruction, len(self._instructions))
 
     def _answer_question(self, instruction: Instruction, question_id: str) -> None:
-        self._conversation.add_answer(instruction, question_id)
+        self._conversation.add_answer(instruction, question_id, len(self._instructions))
         self._emit(TaskEvent("answer_accepted", instruction.text, question_id))
         self._question = None
 
@@ -840,6 +825,7 @@ class Task:
             self._emit(TaskEvent("answer_accepted", verdict, confirm.question_id))
             self._owes_turn = bool(self._calls)
             if verdict is Verdict.REJECT:
+                self._plan.close_batch()
                 self._carried.append(
                     f"The user rejected {request.question!r}. The rest of the batch was dropped."
                 )

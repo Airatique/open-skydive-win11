@@ -8,6 +8,7 @@ from open_skydive.agent.reply import (
     PlanItem,
     Reply,
     ReplyError,
+    Submit,
     action_ids,
     proposed_actions,
 )
@@ -22,13 +23,27 @@ class Resolution(StrEnum):
 
 @dataclass(frozen=True)
 class Snapshot:
+    batch: int
     revision: int
     items: dict[str, PlanItem]
     actions: dict[str, DesktopAction]
 
 
+@dataclass(frozen=True)
+class Conflict:
+    call_id: int
+    seq: int
+    base: Snapshot
+    reply: Reply
+
+    def describe(self) -> str:
+        return f"Call {self.call_id} through instruction {self.seq}: {self.reply.model_dump_json(by_alias=True)}"
+
+
 @dataclass
 class Plan:
+    batch: int = 0
+    closed_batch: int = 0
     revision: int = 0
     items: dict[str, PlanItem] = field(default_factory=dict)
     actions: dict[str, DesktopAction] = field(default_factory=dict)
@@ -36,8 +51,12 @@ class Plan:
     latest: dict[str, int] = field(default_factory=dict)
     progress: dict[str, str] = field(default_factory=dict)
 
+    def close_batch(self) -> None:
+        self.batch += 1
+        self.closed_batch = self.batch
+
     def snapshot(self) -> Snapshot:
-        return Snapshot(self.revision, self.items.copy(), self.actions.copy())
+        return Snapshot(self.batch, self.revision, self.items.copy(), self.actions.copy())
 
     def describe(self) -> str:
         return json.dumps(
@@ -53,20 +72,29 @@ class Plan:
 
     def validate(self, reply: Reply, base: Snapshot, seq: int) -> None:
         items = base.items if reply.plan is None else {item.id: item for item in reply.plan}
+        if reply.plan and base.items.keys() - items.keys():
+            raise ReplyError("Send the complete plan with the existing item ids.")
         if proposed_actions(reply) and not items:
             raise ReplyError("Send the complete plan before the first actions.")
         sources = {str(i) for i in range(1, seq + 1)}
         for item in items.values():
             if not sources.issuperset(item.instruction_ids):
                 raise ReplyError(f"Unknown source instruction for {item.id}")
+        self._validate_actions(reply, items)
+
+    def _validate_actions(self, reply: Reply, items: dict[str, PlanItem]) -> None:
         for action in proposed_actions(reply):
             if action.plan_item_id not in items:
                 raise ReplyError(f"Unknown plan_item_id {action.plan_item_id}")
+            if items[action.plan_item_id].done:
+                raise ReplyError("An action cannot target a verified outcome.")
 
     def resolve(self, reply: Reply, base: Snapshot, seq: int) -> Resolution:
         self.validate(reply, base, seq)
         if self.revision == base.revision:
             return Resolution.ACCEPT
+        if isinstance(reply, Edit) and (base.batch != self.batch or reply.remove):
+            return Resolution.RECONCILE
         proposed = {item.id: item for item in reply.plan or []}
         targets = {a.plan_item_id for a in proposed_actions(reply) if a.plan_item_id}
         changed = {key for key, item in proposed.items() if item != base.items.get(key)}
@@ -93,6 +121,8 @@ class Plan:
         return Resolution.RECONCILE
 
     def accept(self, reply: Reply, base: Snapshot, seq: int) -> None:
+        if isinstance(reply, Submit):
+            self.batch += 1
         if reply.plan is not None:
             self._merge(reply.plan, base, seq)
         if isinstance(reply, Edit):
@@ -108,10 +138,8 @@ class Plan:
         self.revision += 1
 
     def _merge(self, items: list[PlanItem], base: Snapshot, seq: int) -> None:
-        if self.revision == base.revision:
-            self.items = {}
         for item in items:
-            if self.revision == base.revision or item != base.items.get(item.id):
+            if item != base.items.get(item.id):
                 self.items[item.id] = item
                 self.latest[item.id] = seq
 
@@ -120,3 +148,35 @@ class Plan:
         sources = {source for item in items for source in item.instruction_ids}
         if not all(item.done for item in items) or len(sources) != seq:
             raise ReplyError("Verify all instructions and mark the complete plan done.")
+
+    def step_problem(
+        self, reply: Submit | Edit, pending: tuple[str, ...], held: str | None, *, running: bool
+    ) -> str | None:
+        used = [i for i in action_ids(proposed_actions(reply)) if i in self.sent]
+        if isinstance(reply, Submit):
+            return self._submit_problem(used, held, running=running)
+        return self._edit_problem([*used, *reply.remove], pending, held)
+
+    @staticmethod
+    def _submit_problem(used: list[str], held: str | None, *, running: bool) -> str | None:
+        if held is not None:
+            return (
+                f"Nothing was sent: a batch is held at {held}. "
+                "Use edit to rewrite or remove it, or stop_batch."
+            )
+        if running:
+            return "Nothing was sent: a batch is running. Use edit to add steps."
+        if used:
+            return f"Nothing was sent: these ids were used before: {', '.join(used)}. Use new ids."
+        return None
+
+    @staticmethod
+    def _edit_problem(used: list[str], pending: tuple[str, ...], held: str | None) -> str | None:
+        editable = {*pending, held}
+        started = [i for i in used if i not in editable]
+        if started:
+            return (
+                f"Nothing was sent: these steps already started or ended: {', '.join(started)}. "
+                "Send them again with new ids."
+            )
+        return None

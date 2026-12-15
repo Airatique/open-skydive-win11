@@ -3,13 +3,21 @@ import json
 from open_skydive.agent.reply import closed_actions, parse_reply
 
 REPLY = {
-    "plan": [{"item": "Open the {menu} [x]", "done": False}],
+    "plan": [
+        {"id": "goal", "instruction_ids": ["1"], "item": "Open the {menu} [x]", "done": False}
+    ],
     "kind": "submit",
     "actions": [
-        {"id": "a1", "tool": "pointer", "instruction": 'Click the "File {x}" menu'},
-        {"id": "a2", "tool": "type", "text": 'a "quoted" ] } text'},
+        {
+            "id": "a1",
+            "plan_item_id": "goal",
+            "tool": "pointer",
+            "instruction": 'Click the "File {x}" menu',
+        },
+        {"id": "a2", "plan_item_id": "goal", "tool": "type", "text": 'a "quoted" ] } text'},
         {
             "id": "a3",
+            "plan_item_id": "goal",
             "tool": "confirm",
             "question": "Send?",
             "action": {"id": "a3k", "tool": "press_key", "keys": ["enter"]},
@@ -43,7 +51,9 @@ def test_the_streamed_actions_equal_the_parsed_ones():
 
 
 def test_an_actions_key_below_the_top_level_is_not_taken():
-    text = json.dumps({"kind": "edit", "set": [{"id": "x", "tool": "wait", "seconds": 1, "actions": []}]})
+    text = json.dumps(
+        {"kind": "edit", "set": [{"id": "x", "tool": "wait", "seconds": 1, "actions": []}]}
+    )
 
     assert closed_actions(text) == []
 
