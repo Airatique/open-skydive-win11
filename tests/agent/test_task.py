@@ -1018,7 +1018,7 @@ def test_the_agent_repairs_a_held_batch_over_the_real_desktop_and_player(monkeyp
     monkeypatch.setattr(session_module, "make_thin_session", factory)
 
     async def body():
-        desktop = Desktop(adapter, ADDRESS)
+        desktop = Desktop(adapter, ADDRESS, 1.0)
         conversation = Conversation(load_prompt(), reply_schema())
         h = Harness(task_record, desktop=desktop, conversation=conversation)
         h.start()
@@ -1792,7 +1792,7 @@ def test_recorded_speech_reaches_the_player_before_the_last_correction(monkeypat
     monkeypatch.setattr(screen, "drag", hold_first_drag)
 
     async def body():
-        h = Harness(task_record, desktop=Desktop(adapter, ADDRESS), real=True)
+        h = Harness(task_record, desktop=Desktop(adapter, ADDRESS, 1.0), real=True)
         h.start()
         try:
             for count, (stamp, text) in enumerate(SPEECH[:4], 1):

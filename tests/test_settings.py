@@ -13,6 +13,7 @@ FIELD_ENV_NAMES = (
     "OPENAI_MODEL",
     "OPENAI_MODEL_PARAMS",
     "DEXTER_SERVER_URL",
+    "DEXTER_POINTER_TIMEOUT_S",
     "DEXTER_API_KEY",
     "SPEECH_MODEL",
     "LISTEN_SHORTCUT",
@@ -71,6 +72,7 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.openai_model == "gpt-test"
     assert settings.openai_model_params == {}
     assert settings.dexter_server_url == "ws://127.0.0.1:8765/ws"
+    assert settings.dexter_pointer_timeout_s == 1.0
     assert settings.dexter_api_key is not None
     assert settings.dexter_api_key.get_secret_value() == "dexter-key"
     assert settings.speech_model == "mlx-community/parakeet-tdt-0.6b-v2"
@@ -181,8 +183,15 @@ def test_settings_are_frozen(valid_env: pytest.MonkeyPatch):
         settings.openai_model = "other"
 
 
-@pytest.mark.parametrize("name", [name for name in FIELD_ENV_NAMES if name != "DEXTER_API_KEY"])
-def test_every_field_except_dexter_key_is_required(valid_env: pytest.MonkeyPatch, name: str):
+@pytest.mark.parametrize(
+    "name",
+    [
+        name
+        for name in FIELD_ENV_NAMES
+        if name not in {"DEXTER_API_KEY", "DEXTER_POINTER_TIMEOUT_S"}
+    ],
+)
+def test_missing_required_fields_are_rejected(valid_env: pytest.MonkeyPatch, name: str):
     valid_env.delenv(name)
 
     with pytest.raises(SettingsError, match=name.lower()):
@@ -285,4 +294,12 @@ def test_an_unset_speech_model_is_rejected(valid_env: pytest.MonkeyPatch):
     valid_env.delenv("SPEECH_MODEL")
 
     with pytest.raises(SettingsError, match="speech_model"):
+        Settings.load()
+
+
+def test_pointer_timeout_is_configurable_and_positive(valid_env):
+    valid_env.setenv("DEXTER_POINTER_TIMEOUT_S", "0.75")
+    assert Settings.load().dexter_pointer_timeout_s == 0.75
+    valid_env.setenv("DEXTER_POINTER_TIMEOUT_S", "0")
+    with pytest.raises(SettingsError, match="dexter_pointer_timeout_s"):
         Settings.load()

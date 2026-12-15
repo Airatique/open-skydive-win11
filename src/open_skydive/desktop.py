@@ -436,7 +436,8 @@ def area_of(look: Look, frame: Frame) -> Rect:
 
 
 class Desktop:
-    def __init__(self, adapter: Adapter, address: ServerAddress) -> None:
+    def __init__(self, adapter: Adapter, address: ServerAddress, pointer_timeout_s: float) -> None:
+        self.pointer_timeout_s = pointer_timeout_s
         self.adapter = adapter
         self.address = address
         self.guard = threading.RLock()
@@ -738,9 +739,7 @@ class Desktop:
         tools = [reply.action.tool if reply.tool == "confirm" else reply.tool for reply in replies]
         if any(tool in COORDINATE_TOOLS for tool in tools) and display != observation.display:
             raise StaleFrame
-        actions = [
-            convert_action(reply, observation.frame, display, self.typing) for reply in replies
-        ]
+        actions = [convert_action(reply, observation.frame, display, self) for reply in replies]
         with self.guard:
             self.gates += [a.gate for a in actions if isinstance(a, ConfirmedAction)]
         return actions
@@ -758,25 +757,38 @@ COORDINATE_TOOLS = frozenset(tool_of(model) for model in ACTION_MODELS if "x" in
 
 
 ACTIONS = {
-    "pointer": lambda r, f, d, h: HeldPointer(
-        r.instruction, d, end=EndRule.STATUS, id=r.id, hold=h
+    "pointer": lambda r, f, d, desktop: HeldPointer(
+        r.instruction,
+        d,
+        timeout_s=desktop.pointer_timeout_s,
+        end=EndRule.STATUS,
+        id=r.id,
+        hold=desktop.typing,
     ),
-    "click": lambda r, f, d, h: HeldClick(f.point(r.x, r.y), r.button, r.count, id=r.id, hold=h),
-    "drag": lambda r, f, d, h: HeldDrag(
-        f.point(r.x, r.y), f.point(r.to_x, r.to_y), id=r.id, hold=h
+    "click": lambda r, f, d, desktop: HeldClick(
+        f.point(r.x, r.y), r.button, r.count, id=r.id, hold=desktop.typing
     ),
-    "move": lambda r, f, d, h: HeldMove(f.point(r.x, r.y), id=r.id, hold=h),
-    "scroll": lambda r, f, d, h: HeldScroll(f.point(r.x, r.y), r.notches, id=r.id, hold=h),
-    "type": lambda r, f, d, h: HeldType(r.text, id=r.id, hold=h),
-    "press_key": lambda r, f, d, h: HeldKey(r.keys, id=r.id, hold=h),
-    "wait": lambda r, f, d, h: HeldWait(r.seconds, id=r.id, hold=h),
-    "confirm": lambda r, f, d, h: ConfirmedAction(
-        r.question, describe_action(r.action), convert_action(r.action, f, d, h), Gate(), id=r.id
+    "drag": lambda r, f, d, desktop: HeldDrag(
+        f.point(r.x, r.y), f.point(r.to_x, r.to_y), id=r.id, hold=desktop.typing
+    ),
+    "move": lambda r, f, d, desktop: HeldMove(f.point(r.x, r.y), id=r.id, hold=desktop.typing),
+    "scroll": lambda r, f, d, desktop: HeldScroll(
+        f.point(r.x, r.y), r.notches, id=r.id, hold=desktop.typing
+    ),
+    "type": lambda r, f, d, desktop: HeldType(r.text, id=r.id, hold=desktop.typing),
+    "press_key": lambda r, f, d, desktop: HeldKey(r.keys, id=r.id, hold=desktop.typing),
+    "wait": lambda r, f, d, desktop: HeldWait(r.seconds, id=r.id, hold=desktop.typing),
+    "confirm": lambda r, f, d, desktop: ConfirmedAction(
+        r.question,
+        describe_action(r.action),
+        convert_action(r.action, f, d, desktop),
+        Gate(),
+        id=r.id,
     ),
 }
 
 
-def convert_action(reply: DesktopAction, frame: Frame, display: Rect, typing: TypingHold) -> Action:
+def convert_action(reply: DesktopAction, frame: Frame, display: Rect, desktop: Desktop) -> Action:
     if reply.tool not in ACTIONS:
         raise ValueError(f"unknown action tool {reply.tool!r}")
-    return ACTIONS[reply.tool](reply, frame, display, typing)
+    return ACTIONS[reply.tool](reply, frame, display, desktop)

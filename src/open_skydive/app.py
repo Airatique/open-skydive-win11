@@ -723,7 +723,7 @@ def main() -> None:
     def make_task(record: TaskRecord) -> Task:
         model = Model(settings, record)
         return Task(
-            Desktop(mac.adapter, address),
+            Desktop(mac.adapter, address, settings.dexter_pointer_timeout_s),
             model,
             app.conversation,
             settings.timings,

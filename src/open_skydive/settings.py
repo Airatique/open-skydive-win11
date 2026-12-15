@@ -3,8 +3,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from dexter_client import ServerAddress
+from dexter_client import MAX_POINTER_TIMEOUT_S, ServerAddress
 from pydantic import (
+    Field,
     PositiveInt,
     SecretStr,
     ValidationError,
@@ -57,6 +58,7 @@ class Settings(BaseSettings):
     openai_model: str
     openai_model_params: dict[str, Any]
     dexter_server_url: str
+    dexter_pointer_timeout_s: float = Field(1.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
     dexter_api_key: SecretStr | None = None
     speech_model: str
     listen_shortcut: str

@@ -1851,7 +1851,7 @@ def typed(dexter):
 
 
 def real_desktop(dexter):
-    return lambda: Desktop(dexter.adapter, ServerAddress("ws://127.0.0.1:8765/ws", None))
+    return lambda: Desktop(dexter.adapter, ServerAddress("ws://127.0.0.1:8765/ws", None), 1.0)
 
 
 def test_a_typed_task_runs_a_batch_on_dexters_real_player(build_stack, dexter, qtbot):

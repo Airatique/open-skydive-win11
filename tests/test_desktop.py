@@ -142,7 +142,7 @@ class Rig:
         self.factory.configure = fakes.fake_thin.FakeThin.ready
         monkeypatch.setattr(session_module, "make_thin_session", self.factory)
         self.screen = self.adapter.fake_desktop
-        self.desktop = Desktop(self.adapter, ADDRESS)
+        self.desktop = Desktop(self.adapter, ADDRESS, 1.0)
 
     @property
     def thin(self):
@@ -238,8 +238,8 @@ def test_a_held_pointer_can_be_rewritten_and_the_batch_goes_on_once(rig):
     assert rig.typed() == list("Draft")
     assert news.last.held is None
     assert [call for call in rig.thin.calls if call.startswith("pointer:")] == [
-        "pointer:Click the title field:" + str(rig.screen.display_rects()[0]) + ":15",
-        "pointer:Click the heading field:" + str(rig.screen.display_rects()[0]) + ":15",
+        "pointer:Click the title field:" + str(rig.screen.display_rects()[0]) + ":1",
+        "pointer:Click the heading field:" + str(rig.screen.display_rects()[0]) + ":1",
     ]
 
 
