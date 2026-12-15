@@ -251,6 +251,10 @@ class Endpoint:
     def pending(self, utterance_id: int) -> str:
         return self._require(utterance_id).pending_stable_text
 
+    def drop(self, utterance_id: int) -> None:
+        self._require(utterance_id)
+        del self._utterances[utterance_id]
+
     def discard(self) -> None:
         self._utterances.clear()
 

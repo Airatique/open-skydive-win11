@@ -50,6 +50,13 @@ class SpeechUpdate:
         return " ".join(word.text for word in (*self.stable, *self.uncertain))
 
 
+@dataclass(frozen=True)
+class TranscriptionFailure:
+    utterance_id: int
+    final: bool
+    text: str
+
+
 class TranscriptionError(Exception):
     pass
 
@@ -162,7 +169,7 @@ class Utterance:
 
 class Transcriber(QObject):
     updated = Signal(object)
-    failed = Signal(str)
+    failed = Signal(object)
 
     def __init__(self, model_id: str) -> None:
         super().__init__()
@@ -241,7 +248,7 @@ class Transcriber(QObject):
         except TranscriptionError as error:
             self._utterances.pop(job.utterance_id, None)
             if self._is_current(job):
-                self.failed.emit(str(error))
+                self.failed.emit(TranscriptionFailure(job.utterance_id, job.final, str(error)))
             return
         if self._is_current(job):
             self.updated.emit(update)

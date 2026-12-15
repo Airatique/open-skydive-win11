@@ -9,11 +9,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from dexter_client import StaleFrame, UserTookControl
 
 from open_skydive.agent.conversation import Instruction
+from open_skydive.agent.event import PhaseFilter, TaskEvent
 from open_skydive.agent.model import ModelError, Purpose, Verdict
 from open_skydive.agent.reply import (
     Ask,
@@ -62,27 +63,6 @@ class Route(StrEnum):
     ANSWER = "answer"
     INSTRUCTION = "instruction"
     CORRECTION = "correction"
-
-
-@dataclass(frozen=True)
-class TaskEvent:
-    kind: Literal[
-        "progress",
-        "say",
-        "thinking",
-        "acting",
-        "question",
-        "answer_accepted",
-        "finish",
-        "stop",
-        "error",
-        "steps",
-    ]
-    text: str
-    question_id: str | None = None
-    choices: tuple[str, ...] = ()
-    steps: tuple[BatchStep, ...] = ()
-    confirm: bool = False
 
 
 @dataclass(frozen=True)
@@ -226,6 +206,7 @@ class Task:
         self._owes_turn = False
         self._turn_was_owed = False
         self._steps: tuple[BatchStep, ...] = ()
+        self._phases = PhaseFilter()
         self._release_reported = False
         self._question: str | None = None
         self._sent_ids: set[str] = set()
@@ -386,7 +367,10 @@ class Task:
         )
         if news:
             await self._decide(observation)
-        elif not observation.running:
+        elif observation.running:
+            self._emit(TaskEvent("acting", "Dexter is acting."))
+        else:
+            self._emit(TaskEvent("waiting", "Waiting for your next message."))
             await self._guard(self._wait_activity())
             self._route_messages()
 
@@ -431,7 +415,7 @@ class Task:
             logger.warning("model reply invalid: %s; the reply was %r", exc, text)
             self._record.event(EventKind.REPLY_INVALID, error=str(exc), text=text)
             self._carried.append(f"Your last reply was invalid: {exc}")
-            self._emit(TaskEvent("error", f"The model sent an invalid reply: {exc}"))
+            self._emit(TaskEvent("notice", f"The model sent an invalid reply: {exc}"))
             return
         self._record.event(
             EventKind.REPLY_PARSED, reply=reply.model_dump(mode="json", by_alias=True)
@@ -486,7 +470,7 @@ class Task:
                 self._conversation.compress(prefix, summary)
             self._speculation.discard()
         except ModelError as error:
-            self._emit(TaskEvent("error", f"History compression failed: {error}"))
+            self._emit(TaskEvent("notice", f"History compression failed: {error}"))
         finally:
             self._compression = None
 
@@ -625,7 +609,7 @@ class Task:
         if observation.running:
             return
         if self._turn_was_owed:
-            self._emit(TaskEvent("progress", "The agent is waiting for you."))
+            self._emit(TaskEvent("notice", "The agent is waiting for you."))
             return
         self._owes_turn = True
         if observation.held is not None:
@@ -872,7 +856,7 @@ class Task:
                 EventKind.VERDICT_READ, answer=answer, verdict=reading.verdict, rest=reading.rest
             )
             if reading.verdict is Verdict.UNCLEAR:
-                self._emit(TaskEvent("progress", "Say yes or no to answer the question."))
+                self._emit(TaskEvent("notice", "Say yes or no to answer the question."))
                 self._accept([message])
                 continue
             self._verdicts.append((reading.verdict, confirm))
@@ -901,7 +885,7 @@ class Task:
                     f"The user answered {verdict} to {request.question!r} but it no longer "
                     f"applied: {exc}. Nothing ran for it."
                 )
-                self._emit(TaskEvent("error", f"The answer no longer applies: {exc}"))
+                self._emit(TaskEvent("notice", f"The answer no longer applies: {exc}"))
                 continue
             self._emit(TaskEvent("answer_accepted", verdict, confirm.question_id))
             if verdict is Verdict.REJECT:
@@ -960,7 +944,7 @@ class Task:
             work.cancel()
 
     def _emit(self, event: TaskEvent) -> None:
-        if not self._stopped.is_set():
+        if not self._stopped.is_set() and self._phases.admit(event):
             self._put(event)
 
     def _put(self, event: TaskEvent) -> None:

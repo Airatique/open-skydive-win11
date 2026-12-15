@@ -30,10 +30,10 @@ from open_skydive.agent.speculation import Speculation
 from open_skydive.agent.task import CONFIRM_CHOICES, Task
 from open_skydive.app import App
 from open_skydive.desktop import Desktop
-from open_skydive.panel.panel import Panel, PanelState
+from open_skydive.panel.panel import Panel, VoiceState, WorkState
 from open_skydive.session_record import Sequences
 from open_skydive.settings import Settings, Timings
-from open_skydive.voice.transcription import SpeechUpdate, Word
+from open_skydive.voice.transcription import SpeechUpdate, TranscriptionFailure, Word
 
 
 @dataclass(frozen=True)
@@ -170,24 +170,24 @@ class FakePanel(QObject):
         self.notices = []
         self.question = ("", [])
         self.running = False
-        self.listening = False
-        self.states = []
+        self.voices = [VoiceState.OFF]
+        self.works = [WorkState.NONE]
         self.task = ""
         self.steps = ()
         self.show_steps = False
         self.show_speech = None
 
-    def set_state(self, state):
-        self.states.append(state)
+    def set_voice(self, voice):
+        self.voices.append(voice)
+
+    def set_work(self, work):
+        self.works.append(work)
 
     def set_task(self, text):
         self.task = text
 
     def show(self):
         self.calls.append("show")
-
-    def set_listening(self, active):
-        self.listening = active
 
     def set_question(self, text, choices):
         self.question = (text, choices)
@@ -316,7 +316,7 @@ class FakeMicrophone(QObject):
 
 class FakeTranscriber(QObject):
     updated = Signal(object)
-    failed = Signal(str)
+    failed = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -461,20 +461,20 @@ def test_a_task_shows_its_text_and_states_from_thinking_to_done_then_clears_the_
     task = rig.tasks[0]
 
     assert rig.panel.task == "open notes"
-    assert rig.panel.states[-1] == PanelState.THINKING
+    assert rig.panel.works[-1] == WorkState.THINKING
 
     task.emit(FakeEvent("acting", "Sent 1 steps."))
-    qtbot.waitUntil(lambda: rig.panel.states[-1] == PanelState.ACTING, timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.ACTING, timeout=5000)
     task.emit(FakeEvent("question", "Which?", "q1", ("a",)))
-    qtbot.waitUntil(lambda: rig.panel.states[-1] == PanelState.ASKING, timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.ASKING, timeout=5000)
     task.emit(FakeEvent("answer_accepted", "a"))
-    qtbot.waitUntil(lambda: rig.panel.states[-1] == PanelState.THINKING, timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.THINKING, timeout=5000)
     assert rig.panel.task == "open notes"
     task.emit(FakeEvent("finish", "Done"))
     task.inbox.put(None)
     qtbot.waitUntil(lambda: not rig.panel.running, timeout=5000)
 
-    assert rig.panel.states[-1] == PanelState.DONE
+    assert rig.panel.works[-1] == WorkState.DONE
     assert rig.panel.task == ""
 
 
@@ -490,7 +490,7 @@ def test_the_task_pill_includes_spoken_fragments_and_answers(rig, qtbot):
     speak(rig, "Hey, could you please add", utterance_id=1)
     qtbot.waitUntil(lambda: rig.panel.task == "Hey, could you please add", timeout=5000)
     rig.tasks[0].emit(FakeEvent("question", "Which?", "q1", ("a", "b")))
-    qtbot.waitUntil(lambda: rig.panel.states[-1] == PanelState.ASKING, timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.ASKING, timeout=5000)
 
     speak(rig, "a note", utterance_id=2)
     qtbot.waitUntil(lambda: rig.panel.task.endswith("a note"), timeout=5000)
@@ -577,7 +577,7 @@ def test_the_tray_listening_item_uses_the_same_toggle_as_the_shortcut(rig):
 
     assert rig.microphone.starts == 1
     assert rig.tray.listening is True
-    assert rig.panel.listening is True
+    assert rig.panel.voices[-1] == VoiceState.LISTENING
 
     rig.mac.toggle()
 
@@ -719,30 +719,111 @@ def test_an_error_event_shows_the_error_state(rig, qtbot):
     rig.app.submit("open notes")
     rig.tasks[0].emit(FakeEvent("error", "broke"))
 
-    qtbot.waitUntil(lambda: rig.panel.states[-1] == PanelState.ERROR, timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.ERROR, timeout=5000)
 
 
-def test_stop_shows_stopping_then_idle_and_clears_the_task(rig):
+def test_stop_shows_stopping_until_the_task_ends_and_clears_the_task(rig, qtbot):
     rig.app.submit("open notes")
+    release = threading.Event()
+    rig.tasks[0].hang = release
 
     rig.app.stop()
 
-    assert rig.panel.states[-2:] == [PanelState.STOPPING, PanelState.IDLE]
+    assert rig.panel.works[-1] == WorkState.STOPPING
     assert rig.panel.task == ""
+    release.set()
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.NONE, timeout=5000)
+
+
+def test_a_new_task_during_stopping_shows_its_own_work_then_stopping_again(rig, qtbot):
+    rig.app.submit("open notes")
+    release = threading.Event()
+    rig.tasks[0].hang = release
+    rig.app.stop()
+
+    rig.app.submit("open mail")
+    assert rig.panel.works[-1] == WorkState.THINKING
+    rig.tasks[1].emit(FakeEvent("finish", "Done"))
+    rig.tasks[1].inbox.put(None)
+    qtbot.waitUntil(lambda: rig.tasks[1].finished.is_set(), timeout=5000)
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.STOPPING, timeout=5000)
+
+    release.set()
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.NONE, timeout=5000)
+
+
+def test_a_waiting_event_shows_no_work_and_keeps_the_task_open(rig, qtbot):
+    rig.app.submit("open notes")
+
+    rig.tasks[0].emit(FakeEvent("waiting", "Waiting for your next message."))
+    qtbot.waitUntil(lambda: rig.panel.works[-1] == WorkState.NONE, timeout=5000)
+
+    assert rig.panel.running
+    assert rig.panel.notices == []
 
 
 def test_speech_shows_hearing_then_transcribing_then_thinking(rig):
     rig.microphone.speech_started.emit(1)
-    assert rig.panel.states[-1] == PanelState.HEARING
+    assert rig.panel.voices[-1] == VoiceState.HEARING
 
     rig.microphone.finished.emit(1, b"audio")
-    assert rig.panel.states[-1] == PanelState.TRANSCRIBING
+    assert rig.panel.voices[-1] == VoiceState.TRANSCRIBING
     assert rig.transcriber.finishes == [(1, b"audio")]
 
     rig.transcriber.updated.emit(heard("open notes", final=True))
 
     assert rig.panel.task == "open notes"
-    assert rig.panel.states[-1] == PanelState.THINKING
+    assert rig.panel.works[-1] == WorkState.THINKING
+    assert rig.panel.voices[-1] == VoiceState.OFF
+
+
+def test_speech_during_a_task_keeps_both_the_voice_and_the_work(rig, qtbot):
+    rig.app.toggle_listening()
+    rig.app.submit("open notes")
+    rig.microphone.speech_started.emit(1)
+
+    emit_and_wait(rig, qtbot, FakeEvent("acting", "Sent 1 steps."))
+
+    assert rig.panel.voices[-1] == VoiceState.HEARING
+    assert rig.panel.works[-1] == WorkState.ACTING
+
+
+def test_the_end_of_one_utterance_keeps_hearing_for_the_next_open_one(rig):
+    rig.app.toggle_listening()
+    rig.microphone.speech_started.emit(1)
+    rig.microphone.finished.emit(1, b"pcm")
+    rig.microphone.speech_started.emit(2)
+
+    rig.transcriber.updated.emit(heard("open notes", 1, final=True))
+
+    assert rig.panel.voices[-1] == VoiceState.HEARING
+
+
+def test_a_draft_run_with_no_instruction_shows_no_work(rig):
+    rig.app.toggle_listening()
+    rig.microphone.speech_started.emit(1)
+    rig.transcriber.updated.emit(heard("open the notes app and make", 1))
+    assert len(rig.tasks) == 1
+
+    rig.microphone.error.emit("Microphone lost")
+
+    assert rig.panel.works[-1] == WorkState.NONE
+    assert rig.panel.voices[-1] == VoiceState.OFF
+    assert rig.tasks[0].stopped.is_set()
+
+
+def test_a_failed_final_transcription_drops_the_utterance_and_its_draft_run(rig):
+    rig.app.toggle_listening()
+    rig.microphone.speech_started.emit(1)
+    rig.transcriber.updated.emit(heard("open the notes app and make", 1))
+    rig.microphone.finished.emit(1, b"pcm")
+
+    rig.transcriber.failed.emit(TranscriptionFailure(1, True, "parakeet failed"))
+
+    assert rig.panel.voices[-1] == VoiceState.LISTENING
+    assert rig.tasks[0].stopped.is_set()
+    speak(rig, "open notes", utterance_id=2)
+    assert rig.tasks[1].sent == [("open notes", None)]
 
 
 def emit_and_wait(rig, qtbot, event):
@@ -754,10 +835,10 @@ def _landed(rig, event):
     if event.text in rig.panel.notices:
         return True
     try:
-        state = PanelState(event.kind)
+        work = WorkState(event.kind)
     except ValueError:
         return False
-    return bool(rig.panel.states) and rig.panel.states[-1] == state
+    return rig.panel.works[-1] == work
 
 
 def test_a_say_becomes_a_caption_at_the_cursor_and_no_notice(rig, qtbot):
@@ -771,10 +852,10 @@ def test_a_say_becomes_a_caption_at_the_cursor_and_no_notice(rig, qtbot):
     assert rig.panel.notices == []
 
 
-def test_progress_errors_and_final_answers_stay_notices_and_make_no_caption(rig, qtbot):
+def test_notices_errors_and_final_answers_stay_notices_and_make_no_caption(rig, qtbot):
     rig.app.submit("open notes")
 
-    emit_and_wait(rig, qtbot, FakeEvent("progress", "The agent is waiting for you."))
+    emit_and_wait(rig, qtbot, FakeEvent("notice", "The agent is waiting for you."))
     emit_and_wait(rig, qtbot, FakeEvent("error", "broke"))
     emit_and_wait(rig, qtbot, FakeEvent("finish", "All done."))
 
@@ -790,8 +871,8 @@ def test_acting_and_thinking_events_change_only_the_state(rig, qtbot):
 
     assert rig.panel.notices == []
     assert rig.caption.shown == []
-    assert PanelState.ACTING in rig.panel.states
-    assert rig.panel.states[-1] == PanelState.THINKING
+    assert WorkState.ACTING in rig.panel.works
+    assert rig.panel.works[-1] == WorkState.THINKING
 
 
 def test_the_caption_clears_when_the_task_ends_and_on_stop_and_closes_on_quit(rig, qtbot):
@@ -986,7 +1067,7 @@ def test_an_utterance_with_no_words_starts_nothing_and_shows_listening(rig):
 
     assert rig.tasks == []
     assert rig.panel.notices == []
-    assert rig.panel.states[-1] == PanelState.LISTENING
+    assert rig.panel.voices[-1] == VoiceState.LISTENING
 
 
 def test_an_utterance_with_no_words_during_a_question_sends_nothing(rig, qtbot):
@@ -1006,13 +1087,13 @@ def test_an_utterance_with_no_words_during_a_question_sends_nothing(rig, qtbot):
 def test_a_toggle_after_a_stopped_task_changes_the_visible_state(rig, caplog):
     rig.app.submit("open notes")
     rig.app.stop()
-    assert rig.panel.states[-1] == PanelState.IDLE
+    assert rig.panel.voices[-1] == VoiceState.OFF
 
     with caplog.at_level("INFO"):
         rig.app.toggle_listening()
-        assert rig.panel.states[-1] == PanelState.LISTENING
+        assert rig.panel.voices[-1] == VoiceState.LISTENING
         rig.app.toggle_listening()
-    assert rig.panel.states[-1] == PanelState.IDLE
+    assert rig.panel.voices[-1] == VoiceState.OFF
     assert "listening is now True" in caplog.text
     assert "listening is now False" in caplog.text
 
@@ -1020,12 +1101,12 @@ def test_a_toggle_after_a_stopped_task_changes_the_visible_state(rig, caplog):
 def test_a_toggle_after_hearing_cut_short_shows_the_listening_state(rig):
     rig.app.toggle_listening()
     rig.microphone.speech_started.emit(1)
-    assert rig.panel.states[-1] == PanelState.HEARING
+    assert rig.panel.voices[-1] == VoiceState.HEARING
 
     rig.app.toggle_listening()
     rig.app.toggle_listening()
 
-    assert rig.panel.states[-1] == PanelState.LISTENING
+    assert rig.panel.voices[-1] == VoiceState.LISTENING
 
 
 def test_a_toggle_while_a_task_runs_keeps_the_task_state(rig):
@@ -1033,8 +1114,8 @@ def test_a_toggle_while_a_task_runs_keeps_the_task_state(rig):
 
     rig.app.toggle_listening()
 
-    assert rig.panel.states[-1] == PanelState.THINKING
-    assert rig.panel.listening
+    assert rig.panel.works[-1] == WorkState.THINKING
+    assert rig.panel.voices[-1] == VoiceState.LISTENING
 
 
 def test_every_message_sent_to_the_task_is_logged(rig, caplog):
@@ -1164,13 +1245,13 @@ def test_stop_works_while_the_model_call_is_pending(rig, qtbot):
 
 def test_events_from_a_stopped_task_do_not_reach_the_panel(rig, qtbot):
     rig.app.submit("open notes")
-    rig.tasks[0].emit(FakeEvent("progress", "late progress"))
+    rig.tasks[0].emit(FakeEvent("notice", "late notice"))
     rig.tasks[0].emit(FakeEvent("finish", "late finish"))
 
     rig.app.stop()
     qtbot.waitUntil(lambda: "Stopped" in rig.panel.notices, timeout=5000)
 
-    assert "late progress" not in rig.panel.notices
+    assert "late notice" not in rig.panel.notices
     assert "late finish" not in rig.panel.notices
 
 
@@ -1236,7 +1317,7 @@ def test_a_spoken_answer_keeps_the_question_id_it_was_spoken_under(rig, qtbot):
 
 def test_progress_finish_and_error_events_become_notices(rig, qtbot):
     rig.app.submit("open notes")
-    rig.tasks[0].emit(FakeEvent("progress", "Opening Notes"))
+    rig.tasks[0].emit(FakeEvent("notice", "Opening Notes"))
     rig.tasks[0].emit(FakeEvent("error", "Model unreachable"))
     rig.tasks[0].emit(FakeEvent("finish", "Done"))
 
@@ -1249,12 +1330,12 @@ def test_toggle_listening_starts_and_stops_the_microphone(rig):
     rig.app.toggle_listening()
 
     assert rig.microphone.starts == 1
-    assert rig.panel.listening
+    assert rig.panel.voices[-1] == VoiceState.LISTENING
 
     rig.app.toggle_listening()
 
     assert rig.microphone.stops == 1
-    assert not rig.panel.listening
+    assert rig.panel.voices[-1] == VoiceState.OFF
 
 
 def test_the_shortcut_and_the_panel_button_both_toggle_listening(rig):
@@ -1281,14 +1362,14 @@ def test_a_microphone_error_is_shown_and_listening_ends(rig):
 
     rig.microphone.error.emit("Microphone permission is off")
 
-    assert not rig.panel.listening
+    assert rig.panel.voices[-1] == VoiceState.OFF
     assert "Microphone permission is off" in rig.panel.notices
 
 
 def test_a_transcription_failure_is_shown_and_the_next_utterance_still_works(rig):
     rig.app.submit("open notes")
     rig.microphone.speech_started.emit(1)
-    rig.transcriber.failed.emit("parakeet failed")
+    rig.transcriber.failed.emit(TranscriptionFailure(1, False, "parakeet failed"))
 
     speak(rig, "make it bigger", utterance_id=2)
 
@@ -1380,7 +1461,7 @@ def test_a_microphone_error_raised_by_start_leaves_listening_off(rig):
 
     rig.app.toggle_listening()
 
-    assert not rig.panel.listening
+    assert rig.panel.voices[-1] == VoiceState.OFF
     assert rig.panel.notices == ["Microphone access is off."]
 
 
@@ -1397,7 +1478,7 @@ def test_stop_turns_listening_off_until_the_user_turns_it_back_on(rig, qtbot, co
     qtbot.waitUntil(lambda: rig.tasks[0].finished.is_set(), timeout=5000)
 
     assert (rig.microphone.stops, rig.microphone.starts) == (1, 1)
-    assert not rig.panel.listening
+    assert rig.panel.voices[-1] == VoiceState.OFF
 
 
 def test_stop_leaves_a_muted_microphone_alone(rig):
