@@ -765,7 +765,9 @@ class Task:
         return reply
 
     def _may_follow_ended_batch(self) -> bool:
-        seen = any(not c.observation.running and not c.observation.held for c in self._calls.values())
+        seen = any(
+            not c.observation.running and not c.observation.held for c in self._calls.values()
+        )
         return bool(self._plan.sent) and not seen
 
     @staticmethod
