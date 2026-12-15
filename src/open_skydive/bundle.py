@@ -142,6 +142,7 @@ def write_info_plist(path: Path) -> None:
         "CFBundleShortVersionString": package_version,
         "NSMicrophoneUsageDescription": MICROPHONE_REASON,
         "NSHighResolutionCapable": True,
+        "LSMultipleInstancesProhibited": True,
     }
     with path.open("wb") as file:
         plistlib.dump(info, file)

@@ -32,6 +32,7 @@ def test_info_plist_keys(tmp_path: Path) -> None:
     assert info["CFBundleVersion"] == version("open-skydive")
     assert info["CFBundleShortVersionString"] == version("open-skydive")
     assert info["NSMicrophoneUsageDescription"]
+    assert info["LSMultipleInstancesProhibited"] is True
     assert info["NSHighResolutionCapable"] is True
 
 

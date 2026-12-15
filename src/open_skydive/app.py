@@ -37,6 +37,7 @@ from open_skydive.session_record import (
     SoundFormat,
     TaskRecord,
 )
+from open_skydive.single_instance import AlreadyRunning, default_lock_path, hold_single_instance
 from open_skydive.settings import Settings, SettingsError
 from open_skydive.voice.endpoint import Endpoint, new_instruction_id
 from open_skydive.voice.microphone import SAMPLE_BYTES, SAMPLE_RATE, Microphone
@@ -740,6 +741,10 @@ def main() -> None:
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
     try:
+        instance = hold_single_instance(default_lock_path())
+    except AlreadyRunning as error:
+        raise click.ClickException(str(error)) from error
+    try:
         settings = Settings.load()
     except SettingsError as error:
         raise click.ClickException(str(error)) from error
@@ -793,4 +798,5 @@ def main() -> None:
     qt.aboutToQuit.connect(app.quit)
     exit_code = qt.exec()
     panel.close()
+    instance.close()
     sys.exit(exit_code)
