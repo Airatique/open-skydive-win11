@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from dexter_client import MAX_POINTER_TIMEOUT_S, ServerAddress
 from pydantic import (
     Field,
+    NonNegativeInt,
     PositiveInt,
     SecretStr,
     ValidationError,
@@ -55,6 +56,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr
     compact_tokens: PositiveInt = 150_000
     keep_turns: PositiveInt = 4
+    model_retries: NonNegativeInt = 2
+    max_task_s: PositiveInt = 1200
     openai_model: str
     openai_model_params: dict[str, Any]
     dexter_server_url: str

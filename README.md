@@ -70,6 +70,8 @@ The default `DEXTER_SERVER_URL` in `.env.example` points to this server. The MLX
 - `DEXTER_IDLE_REPLAYS` allows three retries when Dexter reports completion without a press or scroll. The queue pauses if retries run out. A press or scroll prevents any automatic retry.
 - `COMPACT_TOKENS` sets the input token threshold for summarizing older history. The example uses 150000. Choose a value below your model's context limit with room for a screenshot and a reply. The provider must report input usage for automatic compression.
 - `KEEP_TURNS` keeps the newest complete exchanges intact. The example keeps four. Each summary adds a request to the same endpoint.
+- `MODEL_RETRIES` is how many times a failed model request is sent again. The example uses 2. Only rate limits, server errors and dropped connections are retried, and never a reply that already started to play.
+- `MAX_TASK_S` is the active time of one task in seconds. The example uses 1200. Time spent waiting for your answer does not count.
 - `SPEECH_MODEL` is the Hugging Face id of the Parakeet speech model. The default, `mlx-community/parakeet-tdt-0.6b-v2`, hears English. The first start downloads it, about 2.4 GB.
 - `LISTEN_SHORTCUT` is the key that turns listening on and off. The default is `alt_r`, the right Option key.
 

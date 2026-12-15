@@ -30,6 +30,7 @@ FIELD_ENV_NAMES = (
     "SESSIONS_DIR",
     "SESSION_IDLE_S",
 )
+OPTIONAL_ENV_NAMES = ("MODEL_RETRIES", "MAX_TASK_S")
 TIMING_ENV = {
     "SNAPSHOT_INTERVAL_MS": "300",
     "PAUSE_SNAPSHOT_MS": "90",
@@ -45,7 +46,7 @@ SECRET = "sk-test-secret-value"
 
 @pytest.fixture
 def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
-    for name in FIELD_ENV_NAMES:
+    for name in (*FIELD_ENV_NAMES, *OPTIONAL_ENV_NAMES):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
     return monkeypatch
@@ -83,6 +84,40 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.dexter_api_key.get_secret_value() == "dexter-key"
     assert settings.speech_model == "mlx-community/parakeet-tdt-0.6b-v2"
     assert settings.listen_shortcut == "alt_r"
+
+
+def test_retry_and_time_limit_settings_have_the_example_values(valid_env: pytest.MonkeyPatch):
+    settings = Settings.load()
+
+    assert settings.model_retries == 2
+    assert settings.max_task_s == 1200
+
+
+def test_retry_and_time_limit_settings_are_read(valid_env: pytest.MonkeyPatch):
+    valid_env.setenv("MODEL_RETRIES", "0")
+    valid_env.setenv("MAX_TASK_S", "60")
+
+    settings = Settings.load()
+
+    assert settings.model_retries == 0
+    assert settings.max_task_s == 60
+
+
+def test_a_negative_retry_count_is_rejected(valid_env: pytest.MonkeyPatch):
+    valid_env.setenv("MODEL_RETRIES", "-1")
+
+    with pytest.raises(SettingsError, match="model_retries"):
+        Settings.load()
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "soon"])
+def test_a_task_time_limit_that_is_not_positive_is_rejected(
+    valid_env: pytest.MonkeyPatch, value: str
+):
+    valid_env.setenv("MAX_TASK_S", value)
+
+    with pytest.raises(SettingsError, match="max_task_s"):
+        Settings.load()
 
 
 def test_timings_carry_every_timing_value(valid_env: pytest.MonkeyPatch):
