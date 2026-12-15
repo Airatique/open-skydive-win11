@@ -346,6 +346,12 @@ class BatchStep:
 
 
 @dataclass(frozen=True)
+class PointerProblem:
+    phase: Phase
+    text: str
+
+
+@dataclass(frozen=True)
 class Observation:
     fetch_frame: Callable[[], Frame]
     display: Rect
@@ -358,6 +364,7 @@ class Observation:
     playing_line: str
     queued_lines: tuple[str, ...]
     pointer: str
+    pointer_problem: PointerProblem | None = None
     confirming: ConfirmRequest | None = None
     steps: tuple[BatchStep, ...] = ()
     windows: tuple[WindowInfo, ...] = ()
@@ -472,6 +479,20 @@ def pointer_line(state: SessionState) -> str:
     if state.phase is Phase.READY:
         return "ready"
     return f"unavailable, {state.shown()}"
+
+
+def report_lines(observation: Observation) -> list[str]:
+    lines = [f"result: {line}" for line in observation.results]
+    return lines + [f"refused: {line}" for line in observation.refusals]
+
+
+def pointer_problem(state: SessionState) -> PointerProblem | None:
+    if state.phase is Phase.READY or state.detail is None:
+        return None
+    return PointerProblem(
+        state.phase,
+        f"Dexter is unavailable, so the agent clicks by pixel for now: {state.detail}",
+    )
 
 
 def refusal_line(refusal: Refusal) -> str:
@@ -681,6 +702,7 @@ class Desktop:
             playing_line=self.playing_line(report),
             queued_lines=tuple(self.text_of(i) for i in report.pending if i != held),
             pointer=pointer_line(report.state),
+            pointer_problem=pointer_problem(report.state),
             confirming=self.confirm_request(session, report),
             steps=self.steps_of(report, held),
             windows=session.windows(),

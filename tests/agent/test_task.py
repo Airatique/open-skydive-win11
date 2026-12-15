@@ -12,13 +12,13 @@ from types import SimpleNamespace
 import dexter_client.session as session_module
 import pytest
 from dexter_client import ServerAddress, StaleFrame, UserTookControl
-from vla_client.session import PointerHow
+from vla_client.session import Phase, PointerHow
 
 import open_skydive.agent.task as task_module
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.model import ModelError, ModelReply, Verdict, VerdictReading
 from open_skydive.agent.reply import load_prompt, parse_reply, reply_schema
-from open_skydive.desktop import ActionRefused, BatchStep, Desktop
+from open_skydive.desktop import ActionRefused, BatchStep, Desktop, PointerProblem
 from open_skydive.settings import Timings
 
 OBSERVE_WAIT_MS = 1
@@ -97,6 +97,7 @@ class Observation:
     results: tuple = ()
     refusals: tuple = ()
     held: str | None = None
+    pointer_problem: PointerProblem | None = None
     confirming: object = None
     steps: tuple = ()
 
@@ -798,6 +799,28 @@ async def test_mouse_takeover_ends_the_task_with_an_error(h):
     assert "you moved the mouse" in h.events[0].text
     assert h.desktop.releases() == ["close"]
     assert "stop_batch" not in h.desktop.calls
+
+
+@scenario
+async def test_an_unavailable_pointer_shows_one_notice_per_phase(h):
+    def notices():
+        return [e.text for e in h.events if e.kind == "notice"]
+
+    async def observed(problem):
+        h.desktop.current = Observation(running=True, pointer_problem=problem)
+        seen = len(h.desktop.waits)
+        await h.until(lambda: len(h.desktop.waits) >= seen + 2, "two observations")
+
+    h.desktop.current = Observation(running=True)
+    h.task.send(instruction("Write a title"), None)
+    await h.model_called(1)
+    await observed(PointerProblem(Phase.OPENING, "place 2 in the queue"))
+    await observed(PointerProblem(Phase.OPENING, "place 1 in the queue"))
+    assert notices() == ["place 2 in the queue"]
+    await observed(PointerProblem(Phase.LOCAL, "no free worker came"))
+    await observed(None)
+    await observed(PointerProblem(Phase.LOCAL, "the link dropped"))
+    assert notices() == ["place 2 in the queue", "no free worker came", "the link dropped"]
 
 
 @scenario

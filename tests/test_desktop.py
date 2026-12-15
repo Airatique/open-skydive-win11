@@ -66,6 +66,7 @@ from open_skydive.desktop import (
     BatchStep,
     Desktop,
     PointerFailed,
+    PointerProblem,
     point_size_limits,
     step_label,
     tool_of,
@@ -183,6 +184,10 @@ def test_the_desktop_opens_before_dexter_is_ready_and_clicks_by_pixel(waiting_ri
     assert waiting_rig.factory.calls[0][5] is LinkLoss.KEEP_LOCAL
     observation = waiting_rig.desktop.observe(WAIT_S)
     assert "pointer: unavailable, session opening: waiting for a worker" in observation.state
+    assert observation.pointer_problem == PointerProblem(
+        Phase.OPENING,
+        "Dexter is unavailable, so the agent clicks by pixel for now: waiting for a worker",
+    )
     for refused in (
         pointer("a", "Click the title field"),
         ConfirmAction(
@@ -204,6 +209,9 @@ def test_the_desktop_opens_before_dexter_is_ready_and_clicks_by_pixel(waiting_ri
     waiting_rig.thin.ready()
     ready = waiting_rig.desktop.observe(WAIT_S)
     assert "pointer: ready" in ready.state
+    assert ready.pointer_problem is None
+    waiting_rig.thin.set_state(SessionState(Phase.OPENING))
+    assert waiting_rig.desktop.observe(WAIT_S).pointer_problem is None
     assert ready.key != observation.key
 
 

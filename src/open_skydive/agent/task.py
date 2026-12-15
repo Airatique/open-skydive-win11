@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from dexter_client import StaleFrame, UserTookControl
 
 from open_skydive.agent.conversation import Instruction
-from open_skydive.agent.event import PhaseFilter, TaskEvent
+from open_skydive.agent.event import PhaseFilter, PointerNotices, TaskEvent
 from open_skydive.agent.model import ModelError, Purpose, Verdict
 from open_skydive.agent.plan import Conflict, Plan, Resolution, Snapshot
 from open_skydive.agent.reply import (
@@ -31,7 +31,7 @@ from open_skydive.agent.reply import (
     proposed_actions,
     streamed_submit,
 )
-from open_skydive.desktop import ActionRefused, ApprovalStale
+from open_skydive.desktop import ActionRefused, ApprovalStale, report_lines
 from open_skydive.session_record import EventKind, call_fields
 
 if TYPE_CHECKING:
@@ -73,11 +73,6 @@ class _Message:
 class _Screen:
     state: str
     jpeg: bytes
-
-
-def report_lines(observation: Observation) -> list[str]:
-    lines = [f"result: {line}" for line in observation.results]
-    return lines + [f"refused: {line}" for line in observation.refusals]
 
 
 def observation_fields(observation: Observation) -> dict:
@@ -176,6 +171,7 @@ class Task:
         self._origins: dict[str, dict] = {}
         self._conflicts: list[Conflict] = []
         self._running = False
+        self._pointer_notices = PointerNotices()
         self._ended_batch = False
         self._refresh = False
         self._consumed = 0
@@ -365,6 +361,8 @@ class Task:
         observation = await self._call(self._desktop.observe, wait)
         self._refresh = False
         self._record_observation(observation)
+        if (notice := self._pointer_notices.event_for(observation.pointer_problem)) is not None:
+            self._emit(notice)
         self._track_progress(await self._call(self._desktop.board))
         self._track_confirm(observation)
         self._carried.extend(report_lines(observation))

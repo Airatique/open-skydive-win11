@@ -1541,6 +1541,7 @@ class StubObservation:
     refusals: tuple = ()
     confirming: object = None
     steps: tuple = ()
+    pointer_problem: object = None
 
     @property
     def key(self):
