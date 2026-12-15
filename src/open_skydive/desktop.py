@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import math
@@ -49,6 +50,7 @@ from dexter_client import (
     open_session,
 )
 from pydantic import BaseModel
+from PIL import Image, ImageChops
 from vla_client.screen import WindowInfo
 from vla_client.session import EndRule, LinkLoss, Phase, PointerEnd, PointerHow, SessionState
 from vla_protocol import Rect
@@ -69,6 +71,7 @@ logger = logging.getLogger(__name__)
 
 GATE_POLL_S = 0.05
 WAIT_POLL_S = 0.1
+SCREEN_NOISE = 24
 TYPING_HOLD = "the user typing"
 QUESTION_HOLD = "an answer to the question"
 APPROVED = "approved"
@@ -278,10 +281,18 @@ class HeldWait(Wait):
             if now >= deadline:
                 return
             frame = controls.session.frame(display)
-            if frame != last:
+            if screen_changed(last, frame):
                 last, changed_at = frame, now
             elif changed_at is not None and now - changed_at >= self.still_s:
                 return
+
+
+def screen_changed(before: bytes, after: bytes) -> bool:
+    if before == after:
+        return False
+    first = Image.open(io.BytesIO(before)).convert("L")
+    second = Image.open(io.BytesIO(after)).convert("L")
+    return ImageChops.difference(first, second).getextrema()[1] > SCREEN_NOISE
 
 
 class ApprovalStale(Exception):

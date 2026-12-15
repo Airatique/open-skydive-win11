@@ -1744,3 +1744,10 @@ def test_a_wait_ends_once_the_screen_changed_and_then_stayed_still(rig, monkeypa
 def test_a_wait_on_a_screen_that_never_changes_runs_its_full_time(rig):
     assert timed_wait(rig, 1.5) >= 1.5
 
+
+def test_capture_noise_is_not_a_screen_change(rig):
+    view = Rect(0, 0, 40, 30)
+    gray = jpeg_filled(view, (120, 120, 120))
+    assert not desktop_module.screen_changed(gray, jpeg_filled(view, (124, 124, 124)))
+    assert desktop_module.screen_changed(gray, jpeg_filled(view, "black"))
+
