@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import click
 import dexter_client.session as session_module
 import httpx
-import click
 import pytest
 from dexter_client import Permission, PermissionMissing, ServerAddress
 from pydantic import SecretStr
