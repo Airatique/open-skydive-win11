@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import json
+from itertools import permutations
 import sys
 import threading
 import time
@@ -1720,3 +1721,188 @@ async def test_work_starts_during_recorded_speech(h):
     first, edit = h.desktop.applied()
     assert [a.id for a in first.actions + edit.set_] == [a["id"] for a in actions]
     assert h.model.cancelled == 0
+
+
+SPEECH = [
+    (7.0, "I need two boxes."),
+    (8.8, "One green, one red."),
+    (11.4, "The first one should say Alice."),
+    (14.5, "Second one should say Bob."),
+    (17.9, "Actually, make the left one yellow."),
+]
+
+
+def drawing(seq):
+    steps = [
+        ("left", "Left box", ["1"], {"tool": "drag", "x": 100, "y": 100, "to_x": 250, "to_y": 250}),
+        (
+            "right",
+            "Right box",
+            ["1"],
+            {"tool": "drag", "x": 500, "y": 100, "to_x": 650, "to_y": 250},
+        ),
+        (
+            "fill_left",
+            "Yellow" if seq == 5 else "Green",
+            ["2", "5"] if seq == 5 else ["2"],
+            {"tool": "click", "button": "left", "count": 1, "x": 300 if seq == 5 else 200, "y": 20},
+        ),
+        (
+            "fill_right",
+            "Red",
+            ["2"],
+            {"tool": "click", "button": "left", "count": 1, "x": 400, "y": 20},
+        ),
+        ("left_label", "Alice", ["3"], {"tool": "type", "text": "Alice"}),
+        ("right_label", "Bob", ["4"], {"tool": "type", "text": "Bob"}),
+    ]
+    items = []
+    actions = []
+    for key, name, sources, action in steps:
+        if int(sources[0]) <= seq:
+            items.append(dict(id=key, item=name, instruction_ids=sources, done=False))
+            actions.append(dict(id=key, plan_item_id=key, **action))
+    return {"kind": "submit", "plan": items, "actions": actions}
+
+
+def complete_drawing(accepted):
+    target = drawing(5)
+    missing = [action for action in target["actions"] if action not in accepted]
+    return {"kind": "edit", "plan": target["plan"], "set": missing}
+
+
+def test_recorded_speech_reaches_the_player_before_the_last_correction(monkeypatch, task_record):
+    fakes = load_fakes(monkeypatch)
+    adapter = fakes.fake_adapter.FakeAdapter()
+    factory = fakes.fake_thin.FakeThinFactory(adapter.order)
+    factory.configure = fakes.fake_thin.FakeThin.ready
+    monkeypatch.setattr(session_module, "make_thin_session", factory)
+    screen = adapter.fake_desktop
+    gate = threading.Event()
+    drag = screen.drag
+    clock = [0.0]
+    monkeypatch.setattr(task_record.session, "_clock", lambda: clock[0])
+
+    def hold_first_drag(*args):
+        drag(*args)
+        if not gate.wait(5):
+            raise TimeoutError("The first drag never got its correction")
+
+    monkeypatch.setattr(screen, "drag", hold_first_drag)
+
+    async def body():
+        h = Harness(task_record, desktop=Desktop(adapter, ADDRESS), real=True)
+        h.start()
+        try:
+            for count, (stamp, text) in enumerate(SPEECH[:4], 1):
+                clock[0] = stamp
+                h.task.send(instruction(text), None)
+                await h.model_called(count)
+            clock[0] = 15.8
+            h.model.waiting[0].set_result(json.dumps(drawing(1)))
+            await h.until(screen.drag_started.is_set, "first mouse down")
+            await h.until(
+                lambda: any(
+                    e["kind"] == "action_progress" and e["state"] == "playing" for e in recorded(h)
+                ),
+                "playing",
+            )
+            assert h.model.in_flight == 3
+            clock[0] = SPEECH[-1][0]
+            h.task.send(instruction(SPEECH[-1][1]), None)
+            await h.model_called(5)
+            assert "playing" in h.model.requests[4][-1]["content"][0]["text"]
+            clock[0] += 8.8
+            h.model.waiting[4].set_result(json.dumps(complete_drawing(drawing(1)["actions"])))
+            await h.until(lambda: len(h.desktop.board()) == 6, "corrected queue")
+            for i in [3, 2, 1]:
+                h.model.waiting[i].set_result(json.dumps(drawing(i + 1)))
+            await h.until(
+                lambda: len([e for e in recorded(h) if e["kind"] == "proposal"]) == 5,
+                "all proposals",
+            )
+            assert h.model.cancelled == 0
+            gate.set()
+            await h.until(lambda: all(s.state == "done" for s in h.desktop.board()), "all actions")
+            await h.until(
+                lambda: "right_label type 'Bob': done"
+                in h.model.requests[-1][-1]["content"][0]["text"],
+                "final observation",
+            )
+            plan = [dict(item, done=True) for item in drawing(5)["plan"]]
+            h.model.waiting[-1].set_result(
+                json.dumps({"kind": "finish", "plan": plan, "text": "Done"})
+            )
+            await h.finished()
+            return recorded(h)
+        finally:
+            gate.set()
+            h.task.stop()
+            await h.finished()
+
+    events = asyncio.run(body())
+    assert len([e for e in screen.events if e[0] == "up" and e[2] != 1]) == 2
+    assert "".join(e[1] for e in screen.events if e[0] == "type") == "AliceBob"
+    assert [e[1].x for e in screen.events if e[0] == "move"][-2:] == [300, 400]
+    assert screen.held_buttons == []
+    assert screen.held_keys == []
+    assert any(e["kind"] == "screen_verified" for e in events)
+    calls = [e["call_id"] for e in events if e["kind"] == "call_started"]
+    assert sorted(e["call_id"] for e in events if e["kind"] == "proposal") == calls
+
+
+@pytest.mark.parametrize("order", list(permutations(range(5))))
+def test_five_concurrent_replies_reach_one_drawing(task_record, order):
+    async def body():
+        h = Harness(task_record, real=True)
+        h.start()
+        try:
+            for _, text in SPEECH:
+                h.task.send(instruction(text), None)
+            await h.model_called(5)
+            assert h.model.in_flight == 5
+            for index in order:
+                h.model.waiting[index].set_result(json.dumps(drawing(index + 1)))
+            await h.until(
+                lambda: len([e for e in recorded(h) if e["kind"] == "proposal"]) == 5,
+                "original replies",
+            )
+            first = h.desktop.applied()[0]
+            accepted = [a.model_dump() for a in first.actions]
+            if order[0] != 4:
+                await h.model_called(6)
+                state = h.model.requests[5][-1]["content"][0]["text"]
+                assert "Reconcile" in state
+                assert "accepted_plan" in state
+                assert "yellow" in json.dumps(h.model.requests[5])
+                h.model.waiting[5].set_result(json.dumps(complete_drawing(accepted)))
+                await h.until(lambda: len(h.desktop.applied()) == 2, "edit")
+            h.desktop.show(False, results=("done",))
+            await h.until(
+                lambda: "done"
+                in h.model.requests[-1][-1]["content"][0]["text"].split("Through instruction")[0],
+                "verification",
+            )
+            h.model.waiting[-1].set_result(
+                json.dumps(
+                    {
+                        "kind": "finish",
+                        "text": "Done",
+                        "plan": [dict(item, done=True) for item in drawing(5)["plan"]],
+                    }
+                )
+            )
+            await h.finished()
+            assert h.model.cancelled == 0
+            return h.desktop.applied()
+        finally:
+            h.task.stop()
+            await h.finished()
+
+    batches = asyncio.run(body())
+    assert [b.kind for b in batches] == (["submit"] if order[0] == 4 else ["submit", "edit"])
+    queue = {a.id: a for a in batches[0].actions}
+    for edit in batches[1:]:
+        assert not any(a.tool == "drag" for a in edit.set_)
+        queue.update({a.id: a for a in edit.set_})
+    assert [a.model_dump() for a in queue.values()] == drawing(5)["actions"]

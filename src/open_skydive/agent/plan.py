@@ -101,10 +101,12 @@ class Plan:
         touched = targets | changed
         if not touched or touched - self.items.keys():
             return Resolution.RECONCILE
-        if all(self.latest.get(key, 0) > seq for key in touched):
+        if all(
+            self.latest[key] > seq or self.items[key] == proposed.get(key) for key in touched
+        ) and self._covered(reply, seq):
             return Resolution.COVERED
         if self._overlaps(base, touched):
-            return self._compare(proposed, touched)
+            return Resolution.RECONCILE
         return Resolution.ACCEPT
 
     def _overlaps(self, base: Snapshot, touched: set[str]) -> bool:
@@ -115,10 +117,12 @@ class Plan:
             for key, action in self.actions.items()
         )
 
-    def _compare(self, proposed: dict[str, PlanItem], touched: set[str]) -> Resolution:
-        if all(proposed.get(key) == self.items[key] for key in touched):
-            return Resolution.COVERED
-        return Resolution.RECONCILE
+    def _covered(self, reply: Reply, seq: int) -> bool:
+        return all(
+            self.actions.get(action.id) == action
+            or self.latest.get(action.plan_item_id or "", 0) > seq
+            for action in proposed_actions(reply)
+        )
 
     def accept(self, reply: Reply, base: Snapshot, seq: int) -> None:
         if isinstance(reply, Submit):
