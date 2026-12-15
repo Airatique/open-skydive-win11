@@ -37,7 +37,8 @@ class PointerResult(PointerEnd):
 class Attempt:
     def __init__(self, stopped: threading.Event, idle_s: float, area: Rect):
         self.stopped = stopped
-        self.deadline = time.monotonic() + idle_s
+        self.idle_s = idle_s
+        self.deadline: float | None = None
         self.area = area
         self.presses: list[str] = []
         self.scroll = 0
@@ -46,16 +47,27 @@ class Attempt:
         self.right = False
         self.expired = False
 
+    def answered(self) -> None:
+        if self.deadline is None:
+            self.deadline = time.monotonic() + self.idle_s
+
+    def idle_deadline(self) -> float | None:
+        if self.presses or self.scrolled:
+            return None
+        return self.deadline
+
     def is_set(self) -> bool:
         if self.stopped.is_set():
             return True
-        if not self.presses and not self.scrolled and time.monotonic() >= self.deadline:
+        deadline = self.idle_deadline()
+        if deadline is not None and time.monotonic() >= deadline:
             self.expired = True
         return self.expired
 
     def wait(self, timeout: float) -> bool:
-        if not self.presses and not self.scrolled:
-            timeout = min(timeout, max(0.0, self.deadline - time.monotonic()))
+        deadline = self.idle_deadline()
+        if deadline is not None:
+            timeout = min(timeout, max(0.0, deadline - time.monotonic()))
         return self.stopped.wait(timeout) or self.is_set()
 
     def check(self, command: MouseCommand) -> None:
@@ -120,6 +132,7 @@ class PointerDesktop:
         if attempt is None:
             self.source.apply(command)
             return
+        attempt.answered()
         if attempt.is_set():
             return
         attempt.check(command)

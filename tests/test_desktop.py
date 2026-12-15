@@ -35,6 +35,7 @@ from vla_client.session import EndRule, LinkLoss, Phase, PointerHow, SessionStat
 from vla_protocol import Rect
 
 from open_skydive import desktop as desktop_module
+from open_skydive import pointer as pointer_module
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.event import PointerNotices
 from open_skydive.agent.model import ModelReply, Verdict, VerdictReading
@@ -1603,21 +1604,73 @@ def test_pointer_timeout_after_press_reports_input_without_replay(rig):
     assert len(rig.thin.end_rules) == 1
 
 
+class PointerClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+HOVER = MouseCommand(ScreenPoint(110, 70), False, False, 0)
+PRESS = MouseCommand(ScreenPoint(120, 80), True, False, 0)
+
+
 def test_idle_timeout_stops_before_a_late_press_and_retries(rig, monkeypatch):
+    clock = PointerClock()
+    monkeypatch.setattr(pointer_module, "time", clock)
     rig.thin.ends_with = PointerHow.COMPLETE
+    rig.thin.commands = []
     play = rig.thin.play_pointer
 
     def run(instruction, view, timeout, stopped, end):
         assert timeout == 3
-        if not rig.thin.end_rules:
-            stopped.deadline -= 1
-        return play(instruction, view, timeout, stopped, end)
+        first = not rig.thin.end_rules
+        result = play(instruction, view, timeout, stopped, end)
+        rig.thin.desktop.apply(HOVER)
+        if first:
+            clock.now += 1
+        rig.thin.desktop.apply(PRESS)
+        return result
 
     monkeypatch.setattr(rig.thin, "play_pointer", run)
     submit(rig, pointer("a", "Click"))
     assert rig.settle().last.held is None
     assert len(rig.thin.end_rules) == 2
-    assert len([event for event in rig.screen.events if event[0] == "apply"]) == 1
+    assert [event[1] for event in rig.screen.events if event[0] == "apply"] == [HOVER, HOVER, PRESS]
+
+
+def test_the_idle_timeout_counts_from_the_first_answer_of_a_slow_model(rig, monkeypatch):
+    clock = PointerClock()
+    monkeypatch.setattr(pointer_module, "time", clock)
+    rig.thin.ends_with = PointerHow.COMPLETE
+    rig.thin.commands = []
+    play = rig.thin.play_pointer
+
+    def run(instruction, view, timeout, stopped, end):
+        result = play(instruction, view, timeout, stopped, end)
+        clock.now += 2
+        assert not stopped.is_set()
+        rig.thin.desktop.apply(HOVER)
+        clock.now += 0.5
+        rig.thin.desktop.apply(PRESS)
+        return result
+
+    monkeypatch.setattr(rig.thin, "play_pointer", run)
+    submit(rig, pointer("a", "Click"))
+    news = rig.settle()
+    assert news.last.held is None
+    assert len(rig.thin.end_rules) == 1
+    assert any("left press at (120, 80)" in line for line in news.results)
+
+
+def test_an_attempt_with_no_answer_waits_the_whole_timeout():
+    stopped = threading.Event()
+    attempt = pointer_module.Attempt(stopped, 0.01, Rect(0, 0, 100, 100))
+    assert not attempt.wait(0.05)
+    attempt.answered()
+    assert attempt.wait(0.05)
+    assert attempt.expired
 
 
 def test_drag_can_continue_after_the_idle_deadline_inside_a_clipped_window(rig, monkeypatch):
