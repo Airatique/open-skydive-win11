@@ -13,7 +13,7 @@ Supported:
 - Interrupting execution by hitting Escape twice.
 - Agent questions for you.
 - Approvals on irreversible actions.
-- Asynchronous streaming execution – agent can start working before you are done speaking.
+- Concurrent execution – agent can start working before you are done speaking.
 
 ## Quick start
 
