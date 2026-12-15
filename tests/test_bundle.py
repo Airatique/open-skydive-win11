@@ -18,9 +18,11 @@ from open_skydive.bundle import (
     write_launcher,
 )
 
+AD_HOC = "-"
+
 
 def test_info_plist_keys(tmp_path: Path) -> None:
-    bundle = build_bundle(tmp_path)
+    bundle = build_bundle(tmp_path, AD_HOC)
     with (bundle / "Contents" / "Info.plist").open("rb") as file:
         info = plistlib.load(file)
     assert info["CFBundleName"] == "OpenSkydive"
@@ -78,61 +80,54 @@ def test_icon_is_built_from_every_iconset_size(tmp_path: Path) -> None:
     assert image.pixelColor(0, 0).alpha() == 0
     assert image.pixelColor(512, 512).name() == "#0a84ff"
 
-    bundle = build_bundle(tmp_path / "apps")
+    bundle = build_bundle(tmp_path / "apps", AD_HOC)
     icon = bundle / "Contents" / "Resources" / "OpenSkydive.icns"
     assert icon.read_bytes()[:4] == b"icns"
 
 
 def test_bundle_is_signed(tmp_path: Path) -> None:
-    bundle = build_bundle(tmp_path)
+    bundle = build_bundle(tmp_path, AD_HOC)
     subprocess.run(["codesign", "-v", str(bundle)], check=True, capture_output=True)
 
 
 def test_rebuild_replaces_the_bundle(tmp_path: Path) -> None:
-    bundle = build_bundle(tmp_path)
+    bundle = build_bundle(tmp_path, AD_HOC)
     stale = bundle / "Contents" / "stale.txt"
     stale.write_text("old")
-    assert build_bundle(tmp_path) == bundle
+    assert build_bundle(tmp_path, AD_HOC) == bundle
     assert not stale.exists()
 
 
-def test_command_registers_the_bundle_and_resets_its_permissions(
+def test_command_signs_with_the_local_identity_and_registers_the_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = []
+    monkeypatch.setattr(bundle_module, "require_identity", lambda: calls.append(("require",)))
+    monkeypatch.setattr(
+        bundle_module, "sign", lambda bundle, identity: calls.append(("sign", identity))
+    )
     monkeypatch.setattr(
         bundle_module, "register_bundle", lambda bundle: calls.append(("register", bundle))
     )
-    monkeypatch.setattr(bundle_module, "reset_permissions", lambda: calls.append(("reset",)))
 
     result = CliRunner().invoke(main, ["--target-dir", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert calls == [("register", tmp_path / "OpenSkydive.app"), ("reset",)]
-    lines = result.output.splitlines()
-    assert lines[0] == str(tmp_path / "OpenSkydive.app")
-    assert lines[1] == bundle_module.PERMISSIONS_NOTICE
-
-
-def test_reset_permissions_resets_every_service_for_the_bundle_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    commands = []
-    monkeypatch.setattr(bundle_module, "run_tool", commands.append)
-
-    bundle_module.reset_permissions()
-
-    assert commands == [
-        ["tccutil", "reset", service, "com.steelmanlabs.openskydive"]
-        for service in ("ScreenCapture", "Accessibility", "ListenEvent", "Microphone")
+    assert calls == [
+        ("require",),
+        ("sign", "OpenSkydive Local Signing"),
+        ("register", tmp_path / "OpenSkydive.app"),
     ]
+    assert result.output.splitlines() == [str(tmp_path / "OpenSkydive.app")]
 
 
-def test_a_failed_reset_stops_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(command):
-        raise subprocess.CalledProcessError(1, command)
+def test_command_stops_before_building_when_the_identity_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("open_skydive.signing.has_identity", lambda: False)
 
-    monkeypatch.setattr(bundle_module, "run_tool", refuse)
+    result = CliRunner().invoke(main, ["--target-dir", str(tmp_path)])
 
-    with pytest.raises(subprocess.CalledProcessError):
-        bundle_module.reset_permissions()
+    assert result.exit_code == 1
+    assert "uv run python -m open_skydive.signing" in result.output
+    assert not (tmp_path / "OpenSkydive.app").exists()

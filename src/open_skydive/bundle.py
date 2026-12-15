@@ -12,6 +12,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from open_skydive.adapters.mac import MICROPHONE_REASON
+from open_skydive.signing import IDENTITY_NAME, require_identity, sign
 
 APP_NAME = "OpenSkydive"
 BUNDLE_IDENTIFIER = "com.steelmanlabs.openskydive"
@@ -73,14 +74,9 @@ int main(void) {{
     return Py_RunMain();
 }}
 """
-PERMISSION_SERVICES = ("ScreenCapture", "Accessibility", "ListenEvent", "Microphone")
 LSREGISTER = Path(
     "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/"
     "LaunchServices.framework/Versions/A/Support/lsregister"
-)
-PERMISSIONS_NOTICE = (
-    "Screen Recording, Accessibility, Input Monitoring and Microphone are reset for this build, "
-    "because macOS ties them to the exact build. Quit OpenSkydive, open it again and allow each one."
 )
 
 
@@ -93,14 +89,13 @@ PERMISSIONS_NOTICE = (
     help="Folder that receives OpenSkydive.app.",
 )
 def main(target_dir: Path) -> None:
-    bundle = build_bundle(target_dir.expanduser())
+    require_identity()
+    bundle = build_bundle(target_dir.expanduser(), IDENTITY_NAME)
     register_bundle(bundle)
-    reset_permissions()
     click.echo(bundle)
-    click.echo(PERMISSIONS_NOTICE)
 
 
-def build_bundle(target_dir: Path) -> Path:
+def build_bundle(target_dir: Path, identity: str) -> Path:
     executable = find_checkout_root() / ".venv" / "bin" / "open-skydive"
     if not executable.is_file():
         raise FileNotFoundError(f"{executable} is missing, run uv sync first")
@@ -118,7 +113,7 @@ def build_bundle(target_dir: Path) -> Path:
         executable,
     )
     write_icon(contents / "Resources" / f"{APP_NAME}.icns")
-    sign_bundle(bundle)
+    sign(bundle, identity)
     return bundle
 
 
@@ -201,17 +196,8 @@ def render_orb(size: int) -> QImage:
     return image
 
 
-def sign_bundle(bundle: Path) -> None:
-    run_tool(["codesign", "--force", "--deep", "-s", "-", str(bundle)])
-
-
 def register_bundle(bundle: Path) -> None:
     run_tool([str(LSREGISTER), "-f", str(bundle)])
-
-
-def reset_permissions() -> None:
-    for service in PERMISSION_SERVICES:
-        run_tool(["tccutil", "reset", service, BUNDLE_IDENTIFIER])
 
 
 def run_tool(command: list[str]) -> None:

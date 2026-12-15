@@ -35,6 +35,16 @@ Fill in `.env`, then start the app:
 uv run open-skydive
 ```
 
+## Mac app
+
+To open OpenSkydive from Spotlight or the Dock, build it into `~/Applications`:
+```bash
+uv run python -m open_skydive.signing
+uv run python -m open_skydive.bundle
+```
+
+The first command runs once. It puts a local code signing certificate in your login keychain and asks for your password to trust it. macOS ties Screen Recording, Accessibility and Microphone grants to the app's signature. With the same certificate on every build, the grants stay after a rebuild, so you allow them only on the first launch.
+
 ## Requirements
 
 - A Mac with Apple silicon. Parakeet runs on the Mac with MLX.
