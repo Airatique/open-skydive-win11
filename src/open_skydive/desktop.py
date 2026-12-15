@@ -51,10 +51,19 @@ from dexter_client import (
 )
 from dexter_client.session import wait_ready
 from pydantic import BaseModel
+from vla_client.screen import WindowInfo
 from vla_client.session import EndRule, PointerEnd, PointerHow
 from vla_protocol import Rect
 
 from open_skydive.agent.reply import DesktopAction, Edit
+from open_skydive.pointer import (
+    Attempt,
+    PointerAdapter,
+    PointerResult,
+    WindowAt,
+    intersection,
+    window_rect,
+)
 
 if TYPE_CHECKING:
     from open_skydive.agent.reply import Look, Submit
@@ -105,9 +114,11 @@ def refusing_bad_actions() -> Generator[None]:
 
 
 class PointerFailed(Exception):
-    def __init__(self, instruction: str, end: PointerEnd) -> None:
+    def __init__(self, instruction: str, end: PointerResult) -> None:
         self.end = end
         reason = "without a press or scroll" if end.how is PointerHow.COMPLETE else end.how.value
+        if end.details:
+            reason += f", {end.details}"
         super().__init__(f"the pointer ended {reason} after {end.seconds:g} s: {instruction}")
 
 
@@ -135,6 +146,9 @@ class TypingHeld(Exception):
 @dataclass(frozen=True)
 class HeldPointer(Pointer):
     hold: TypingHold = field(kw_only=True, compare=False, repr=False)
+    idle_s: float = field(kw_only=True)
+    view: Rect
+    window: int | None = field(kw_only=True)
     timeout_retries: int = field(kw_only=True)
     idle_replays: int = field(kw_only=True)
 
@@ -145,9 +159,9 @@ class HeldPointer(Pointer):
             self.hold.wait(stopped)
             if stopped.is_set():
                 return PointerEnd(PointerHow.STOPPED, seconds)
-            end = super().run(controls, stopped)
+            end = self.attempt(controls, stopped)
             seconds += end.seconds
-            if end.how not in left or controls.session.play.input_sent or not left[end.how]:
+            if end.how not in left or end.details or not left[end.how]:
                 break
             left[end.how] -= 1
             logger.info(
@@ -156,12 +170,32 @@ class HeldPointer(Pointer):
                 end.how.value,
                 left[end.how],
             )
-        return self.finish(PointerEnd(end.how, seconds), controls)
+        return self.finish(PointerResult(end.how, seconds, end.details))
 
-    def finish(self, end: PointerEnd, controls) -> PointerEnd:
+    def attempt(self, controls, stopped: threading.Event) -> PointerResult:
+        area = self.view
+        if self.window is not None:
+            current = window_rect(controls.desktop.list_windows(), self.window)
+            area = intersection(current, area)
+        attempt = Attempt(stopped, self.idle_s, area, self.window)
+        controls.desktop.attempt = attempt
+        try:
+            end = controls.session.play_pointer(
+                self.instruction, area, self.timeout_s, attempt, self.end
+            )
+        except Exception as error:
+            if attempt.details():
+                raise RuntimeError(f"{error}, {attempt.details()}") from error
+            raise
+        finally:
+            controls.desktop.attempt = None
+        how = PointerHow.TIMED_OUT if attempt.expired and not stopped.is_set() else end.how
+        return PointerResult(how, end.seconds, attempt.details())
+
+    def finish(self, end: PointerResult) -> PointerEnd:
         if end.how in UNDONE_POINTER_ENDS:
             raise PointerFailed(self.instruction, end)
-        if end.how is PointerHow.COMPLETE and not controls.session.play.input_sent:
+        if end.how is PointerHow.COMPLETE and not end.details:
             raise PointerFailed(self.instruction, end)
         return end
 
@@ -320,6 +354,7 @@ class Observation:
     queued_lines: tuple[str, ...]
     confirming: ConfirmRequest | None = None
     steps: tuple[BatchStep, ...] = ()
+    windows: tuple[WindowInfo, ...] = ()
 
     @cached_property
     def frame(self) -> Frame:
@@ -342,6 +377,7 @@ class Observation:
             self.running,
             self.active,
             list(self.pending),
+            [(w.id, w.label, w.rect.to_map()) for w in self.windows],
             self.held,
             list(self.queued_lines),
             [[step.id, step.label, step.state] for step in self.steps],
@@ -369,6 +405,10 @@ class Observation:
         lines.append(
             f"frame: {self.frame.width}x{self.frame.height} pixels, {shown}. x and y of click, "
             "drag, move and scroll are pixels of this frame"
+        )
+        lines.extend(
+            f"window {w.id}: {json.dumps(w.label,ensure_ascii=False)} at {w.rect}"
+            for w in self.windows
         )
         return "\n".join(lines)
 
@@ -456,13 +496,16 @@ class Desktop:
         adapter: Adapter,
         address: ServerAddress,
         pointer_timeout_s: float,
+        idle_timeout_s: float,
+        window_at: WindowAt,
         pointer_retries: int,
         idle_replays: int,
     ) -> None:
         self.pointer_retries = pointer_retries
         self.idle_replays = idle_replays
         self.pointer_timeout_s = pointer_timeout_s
-        self.adapter = adapter
+        self.idle_timeout_s = idle_timeout_s
+        self.adapter = PointerAdapter(adapter, window_at)
         self.address = address
         self.guard = threading.RLock()
         self.session: DexterSession | None = None
@@ -619,6 +662,7 @@ class Desktop:
             queued_lines=tuple(self.text_of(i) for i in report.pending if i != held),
             confirming=self.confirm_request(session, report),
             steps=self.steps_of(report, held),
+            windows=session.windows(),
         )
         if observation.results or observation.refusals or not observation.running:
             observation.capture()
@@ -684,8 +728,8 @@ class Desktop:
         result = event.result
         what = f"{result.id} {self.text_of(result.id)}"
         match result.status:
-            case StepStatus.DONE if isinstance(result.value, PointerEnd):
-                return f"{what}: {result.value.how.value} after {result.value.seconds:g} s"
+            case StepStatus.DONE if isinstance(result.value, PointerResult):
+                return f"{what}: {result.value.how.value} after {result.value.seconds:g} s, {result.value.details}"
             case StepStatus.DONE:
                 return f"{what}: done"
             case StepStatus.STOPPED:
@@ -777,13 +821,26 @@ class Desktop:
 
 
 ACTION_MODELS = get_args(get_args(DesktopAction)[0])
-COORDINATE_TOOLS = frozenset(tool_of(model) for model in ACTION_MODELS if "x" in model.model_fields)
+COORDINATE_TOOLS = frozenset(
+    tool_of(model)
+    for model in ACTION_MODELS
+    if "x" in model.model_fields or "area" in model.model_fields
+)
+
+
+def pointer_view(reply, frame: Frame, display: Rect, desktop: Desktop) -> Rect:
+    area = display if reply.area is None else area_of(reply.area, frame)
+    if reply.window is not None:
+        intersection(window_rect(desktop.require_open().windows(), reply.window), area)
+    return area
 
 
 ACTIONS = {
     "pointer": lambda r, f, d, desktop: HeldPointer(
         r.instruction,
-        d,
+        pointer_view(r, f, d, desktop),
+        window=r.window,
+        idle_s=desktop.idle_timeout_s,
         timeout_s=desktop.pointer_timeout_s,
         timeout_retries=desktop.pointer_retries,
         idle_replays=desktop.idle_replays,

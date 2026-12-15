@@ -14,6 +14,7 @@ FIELD_ENV_NAMES = (
     "OPENAI_MODEL_PARAMS",
     "DEXTER_SERVER_URL",
     "DEXTER_POINTER_TIMEOUT_S",
+    "DEXTER_IDLE_TIMEOUT_S",
     "DEXTER_POINTER_RETRIES",
     "DEXTER_IDLE_REPLAYS",
     "DEXTER_API_KEY",
@@ -74,7 +75,8 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.openai_model == "gpt-test"
     assert settings.openai_model_params == {}
     assert settings.dexter_server_url == "ws://127.0.0.1:8765/ws"
-    assert settings.dexter_pointer_timeout_s == 1.0
+    assert settings.dexter_pointer_timeout_s == 3.0
+    assert settings.dexter_idle_timeout_s == 1.0
     assert settings.dexter_pointer_retries == 4
     assert settings.dexter_idle_replays == 3
     assert settings.dexter_api_key is not None
@@ -196,6 +198,7 @@ def test_settings_are_frozen(valid_env: pytest.MonkeyPatch):
         not in {
             "DEXTER_API_KEY",
             "DEXTER_POINTER_TIMEOUT_S",
+            "DEXTER_IDLE_TIMEOUT_S",
             "DEXTER_POINTER_RETRIES",
             "DEXTER_IDLE_REPLAYS",
         }
@@ -312,4 +315,12 @@ def test_pointer_timeout_is_configurable_and_positive(valid_env):
     assert Settings.load().dexter_pointer_timeout_s == 0.75
     valid_env.setenv("DEXTER_POINTER_TIMEOUT_S", "0")
     with pytest.raises(SettingsError, match="dexter_pointer_timeout_s"):
+        Settings.load()
+
+
+def test_idle_timeout_is_configurable_and_positive(valid_env):
+    valid_env.setenv("DEXTER_IDLE_TIMEOUT_S", "0.5")
+    assert Settings.load().dexter_idle_timeout_s == 0.5
+    valid_env.setenv("DEXTER_IDLE_TIMEOUT_S", "0")
+    with pytest.raises(SettingsError, match="dexter_idle_timeout_s"):
         Settings.load()

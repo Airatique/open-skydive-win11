@@ -30,6 +30,7 @@ from dexter_client import (
     UserTookControl,
 )
 from dexter_client.frame import shown_size
+from vla_client.screen import MouseCommand, ScreenPoint, WindowInfo
 from vla_client.session import EndRule, PointerHow
 from vla_protocol import Rect
 
@@ -142,7 +143,7 @@ class Rig:
         self.factory.configure = fakes.fake_thin.FakeThin.ready
         monkeypatch.setattr(session_module, "make_thin_session", self.factory)
         self.screen = self.adapter.fake_desktop
-        self.desktop = Desktop(self.adapter, ADDRESS, 1.0, 4, 3)
+        self.desktop = Desktop(self.adapter, ADDRESS, 3.0, 1.0, lambda point: None, 4, 3)
 
     @property
     def thin(self):
@@ -164,10 +165,10 @@ class Rig:
 
 
 @pytest.fixture
-def rig(monkeypatch):
+def rig(monkeypatch, pointer_input):
     made = Rig(load_fakes(monkeypatch), monkeypatch)
     made.desktop.open()
-    made.thin.play = SimpleNamespace(input_sent=True)
+    pointer_input(made.thin)
     yield made
     made.desktop.close()
 
@@ -188,7 +189,7 @@ def submit(rig: Rig, *actions) -> object:
     ],
 )
 def test_pointer_without_input_holds_the_queue_after_retries(rig, how, attempts):
-    rig.thin.play.input_sent = False
+    rig.thin.commands = []
     rig.thin.ends_with = how
     submit(rig, pointer("a", "Click the title field"), typing("b", "Draft"))
     news = rig.settle()
@@ -199,12 +200,13 @@ def test_pointer_without_input_holds_the_queue_after_retries(rig, how, attempts)
 
 
 def test_pointer_retries_have_separate_limits_and_type_once(rig, monkeypatch):
+    commands = rig.thin.commands
     outcomes = iter([PointerHow.TIMED_OUT] * 4 + [PointerHow.COMPLETE] * 4)
     play = rig.thin.play_pointer
 
     def attempt(*args):
         rig.thin.ends_with = next(outcomes)
-        rig.thin.play = SimpleNamespace(input_sent=len(rig.thin.end_rules) == 7)
+        rig.thin.commands = commands if len(rig.thin.end_rules) == 7 else []
         return play(*args)
 
     monkeypatch.setattr(rig.thin, "play_pointer", attempt)
@@ -276,8 +278,8 @@ def test_a_held_pointer_can_be_rewritten_and_the_batch_goes_on_once(rig):
     assert rig.typed() == list("Draft")
     assert news.last.held is None
     assert [call for call in rig.thin.calls if call.startswith("pointer:")] == [
-        "pointer:Click the title field:" + str(rig.screen.display_rects()[0]) + ":1",
-        "pointer:Click the heading field:" + str(rig.screen.display_rects()[0]) + ":1",
+        "pointer:Click the title field:" + str(rig.screen.display_rects()[0]) + ":3",
+        "pointer:Click the heading field:" + str(rig.screen.display_rects()[0]) + ":3",
     ]
 
 
@@ -655,7 +657,7 @@ def test_every_reply_action_model_has_a_conversion_and_a_description():
     assert set(ACTIONS) == tools
     assert set(ACTION_TEXT) == tools
     assert set(STEP_LABELS) == tools
-    assert {"click", "drag", "move", "scroll"} == COORDINATE_TOOLS
+    assert {"click", "drag", "move", "scroll", "pointer"} == COORDINATE_TOOLS
 
 
 def test_step_labels_use_plain_words_from_the_action_itself():
@@ -1487,3 +1489,87 @@ def test_a_check_cannot_start_new_work_after_the_batch_ends(rig):
     with pytest.raises(ActionRefused, match="batch ended"):
         rig.desktop.apply_check(edit([typing("b", "CD")], []), done)
     assert rig.typed() == list("AB")
+
+
+def test_pointer_window_and_area_record_real_input(rig):
+    rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(50, 40, 500, 300)),)
+    rig.thin.desktop.window_at = lambda point: 7
+    rig.thin.ends_with = PointerHow.COMPLETE
+    rig.thin.commands += [
+        MouseCommand(ScreenPoint(121, 81), True, False, 0),
+        MouseCommand(ScreenPoint(121, 81), False, False, -3),
+        MouseCommand(ScreenPoint(121, 81), False, False, -2),
+    ]
+    action = PointerAction(
+        id="a", tool="pointer", instruction="Select", window=7, area=Look(x=100, y=50, w=200, h=100)
+    )
+    seen = submit(rig, action)
+    assert "window 7" in seen.state
+    assert "Editor" in seen.state
+    news = rig.settle()
+    assert news.last.held is None
+    assert f"pointer:Select:{Rect(100,50,200,100)}:3" in rig.thin.calls
+    line = next(line for line in news.results if "left press" in line)
+    assert line.count("left press") == 1
+    assert "(120, 80)" in line and "scrolled down 5 ticks" in line
+
+
+@pytest.mark.parametrize("covered", [True, False])
+def test_pointer_refuses_covered_window_or_outside_area_before_input(rig, covered):
+    rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(50, 40, 500, 300)),)
+    rig.thin.desktop.window_at = lambda point: 8 if covered else 7
+    rig.thin.ends_with = PointerHow.COMPLETE
+    area = None if covered else Look(x=130, y=50, w=200, h=100)
+    action = PointerAction(id="a", tool="pointer", instruction="Select", window=7, area=area)
+    submit(rig, action, typing("b", "Draft"))
+    news = rig.settle()
+    assert news.last.held == "a"
+    assert not [event for event in rig.screen.events if event[0] == "apply"]
+    assert rig.typed() == []
+    assert len(rig.thin.end_rules) == 1
+
+
+def test_pointer_timeout_after_press_reports_input_without_replay(rig):
+    rig.thin.ends_with = PointerHow.TIMED_OUT
+    submit(rig, pointer("a", "Drag"))
+    news = rig.settle()
+    assert news.last.held == "a"
+    assert any("left press at (120, 80)" in line for line in news.results)
+    assert len(rig.thin.end_rules) == 1
+
+
+def test_idle_timeout_stops_before_a_late_press_and_retries(rig, monkeypatch):
+    rig.thin.ends_with = PointerHow.COMPLETE
+    play = rig.thin.play_pointer
+
+    def run(instruction, view, timeout, stopped, end):
+        assert timeout == 3
+        if not rig.thin.end_rules:
+            stopped.deadline -= 1
+        return play(instruction, view, timeout, stopped, end)
+
+    monkeypatch.setattr(rig.thin, "play_pointer", run)
+    submit(rig, pointer("a", "Click"))
+    assert rig.settle().last.held is None
+    assert len(rig.thin.end_rules) == 2
+    assert len([event for event in rig.screen.events if event[0] == "apply"]) == 1
+
+
+def test_drag_can_continue_after_the_idle_deadline_inside_a_clipped_window(rig, monkeypatch):
+    rig.screen.windows = (WindowInfo(7, "Editor", "Draft", Rect(-50, 40, 500, 300)),)
+    rig.thin.desktop.window_at = lambda point: 7
+    rig.thin.ends_with = PointerHow.COMPLETE
+    play = rig.thin.play_pointer
+
+    def run(instruction, view, timeout, stopped, end):
+        result = play(instruction, view, timeout, stopped, end)
+        stopped.deadline -= 1
+        assert not stopped.is_set()
+        rig.thin.desktop.apply(MouseCommand(ScreenPoint(140, 90), True, False, 0))
+        return result
+
+    monkeypatch.setattr(rig.thin, "play_pointer", run)
+    submit(rig, PointerAction(id="a", tool="pointer", instruction="Drag", window=7))
+    assert rig.settle().last.held is None
+    assert f"pointer:Drag:{Rect(0,40,450,300)}:3" in rig.thin.calls
+    assert len([event for event in rig.screen.events if event[0] == "apply"]) == 2

@@ -8,3 +8,22 @@ from open_skydive.session_record import SessionRecord, TaskRecord
 @pytest.fixture
 def task_record(tmp_path):
     return TaskRecord(SessionRecord(tmp_path / "session", {}, time.time), "task-1")
+
+
+@pytest.fixture
+def pointer_input():
+    from vla_client.screen import MouseCommand, ScreenPoint
+
+    def enable(thin):
+        play = thin.play_pointer
+        thin.commands = [MouseCommand(ScreenPoint(120, 80), True, False, 0)]
+
+        def run(*args):
+            end = play(*args)
+            for command in thin.commands:
+                thin.desktop.apply(command)
+            return end
+
+        thin.play_pointer = run
+
+    return enable

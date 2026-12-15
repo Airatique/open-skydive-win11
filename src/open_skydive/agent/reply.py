@@ -32,10 +32,19 @@ class Action(Strict):
     plan_item_id: Text | None = None
 
 
+class Look(Strict):
+    x: int = Field(strict=True, ge=0)
+    y: int = Field(strict=True, ge=0)
+    w: int = Field(strict=True, gt=0)
+    h: int = Field(strict=True, gt=0)
+
+
 class PointerAction(Action):
     id: ActionId
     tool: Literal["pointer"]
     instruction: str = Field(min_length=1)
+    window: Pixel | None = None
+    area: Look | None = None
 
 
 class ClickAction(Action):
@@ -142,13 +151,6 @@ def require_unique_ids(ids: Sequence[str]) -> None:
     repeated = sorted({item for item in ids if ids.count(item) > 1})
     if repeated:
         raise ValueError(f"duplicate action ids: {', '.join(repeated)}")
-
-
-class Look(Strict):
-    x: int = Field(strict=True, ge=0)
-    y: int = Field(strict=True, ge=0)
-    w: int = Field(strict=True, gt=0)
-    h: int = Field(strict=True, gt=0)
 
 
 class PlanItem(Strict):

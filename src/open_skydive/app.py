@@ -20,6 +20,7 @@ from open_skydive.adapters.mac import (
     InputMonitoringMissing,
     Mac,
     name_process,
+    window_at,
 )
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.model import Model
@@ -727,6 +728,8 @@ def main() -> None:
                 mac.adapter,
                 address,
                 settings.dexter_pointer_timeout_s,
+                settings.dexter_idle_timeout_s,
+                window_at,
                 settings.dexter_pointer_retries,
                 settings.dexter_idle_replays,
             ),

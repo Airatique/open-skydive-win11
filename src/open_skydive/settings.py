@@ -60,7 +60,8 @@ class Settings(BaseSettings):
     dexter_server_url: str
     dexter_pointer_retries: int = Field(4, ge=0)
     dexter_idle_replays: int = Field(3, ge=0)
-    dexter_pointer_timeout_s: float = Field(1.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
+    dexter_idle_timeout_s: float = Field(1.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
+    dexter_pointer_timeout_s: float = Field(3.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
     dexter_api_key: SecretStr | None = None
     speech_model: str
     listen_shortcut: str

@@ -1832,14 +1832,14 @@ def load_dexter_fakes(monkeypatch):
 
 
 @pytest.fixture
-def dexter(monkeypatch):
+def dexter(monkeypatch, pointer_input):
     fakes = load_dexter_fakes(monkeypatch)
     adapter = fakes.fake_adapter.FakeAdapter()
     factory = fakes.fake_thin.FakeThinFactory(adapter.order)
 
     def configure(thin):
         thin.ready()
-        thin.play = SimpleNamespace(input_sent=True)
+        pointer_input(thin)
         thin.ends_with = PointerHow.COMPLETE
 
     factory.configure = configure
@@ -1852,7 +1852,15 @@ def typed(dexter):
 
 
 def real_desktop(dexter):
-    return lambda: Desktop(dexter.adapter, ServerAddress("ws://127.0.0.1:8765/ws", None), 1.0, 4, 3)
+    return lambda: Desktop(
+        dexter.adapter,
+        ServerAddress("ws://127.0.0.1:8765/ws", None),
+        3.0,
+        1.0,
+        lambda point: None,
+        4,
+        3,
+    )
 
 
 def test_a_typed_task_runs_a_batch_on_dexters_real_player(build_stack, dexter, qtbot):
