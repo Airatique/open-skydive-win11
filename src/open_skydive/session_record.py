@@ -54,6 +54,14 @@ class EventKind(StrEnum):
 
 
 @dataclasses.dataclass(frozen=True)
+class Usage:
+    input_tokens: int | None
+    cached_tokens: int | None
+    output_tokens: int | None
+    reasoning_tokens: int | None
+
+
+@dataclasses.dataclass(frozen=True)
 class SoundFormat:
     sample_rate: int
     sample_bytes: int
@@ -65,6 +73,12 @@ def encode_value(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
     raise TypeError(f"cannot record a value of type {type(value).__name__}")
+
+
+def add_reported(total: int | None, reported: int | None) -> int | None:
+    if reported is None:
+        return total
+    return reported if total is None else total + reported
 
 
 def new_session_name() -> str:
@@ -85,13 +99,25 @@ class SessionRecord:
         self.folder = folder
         self._clock = clock
         self._lock = threading.Lock()
-        self._summary = {**summary, "started_at": clock(), "ended_at": None}
+        self._usage: dict[str, dict[str, int | None]] = {}
+        self._summary = {**summary, "started_at": clock(), "ended_at": None, "usage": self._usage}
         write_json_atomically(folder / SUMMARY_FILE, self._summary)
 
     def event(self, kind: EventKind, **fields: Any) -> None:
         line = json.dumps({"t": self._clock(), "kind": kind, **fields}, default=encode_value)
         with self._lock, (self.folder / EVENTS_FILE).open("a") as events:
             events.write(line + "\n")
+
+    def add_usage(self, purpose: str, usage: Usage) -> None:
+        with self._lock:
+            totals = self._usage.setdefault(
+                purpose,
+                {"requests": 0, **{field.name: None for field in dataclasses.fields(Usage)}},
+            )
+            totals["requests"] = add_reported(totals["requests"], 1)
+            for field in dataclasses.fields(Usage):
+                totals[field.name] = add_reported(totals[field.name], getattr(usage, field.name))
+            write_json_atomically(self.folder / SUMMARY_FILE, self._summary)
 
     def image(self, jpeg: bytes) -> str:
         name = f"{hashlib.sha256(jpeg).hexdigest()[:IMAGE_NAME_CHARS]}.jpg"
@@ -126,6 +152,9 @@ class TaskRecord:
 
     def event(self, kind: EventKind, **fields: Any) -> None:
         self.session.event(kind, task=self.task_id, **(call_fields.get({}) | fields))
+
+    def add_usage(self, purpose: str, usage: Usage) -> None:
+        self.session.add_usage(purpose, usage)
 
     def image(self, jpeg: bytes) -> str:
         return self.session.image(jpeg)

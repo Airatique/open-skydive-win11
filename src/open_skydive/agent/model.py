@@ -2,15 +2,18 @@ import asyncio
 import base64
 import json
 import logging
+import random
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, fields
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from open_skydive.session_record import EventKind
+from open_skydive.session_record import EventKind, Usage
 
 if TYPE_CHECKING:
     from open_skydive.session_record import TaskRecord
@@ -23,9 +26,22 @@ DATA_PREFIX = "data:"
 TEXT_DELTA = "response.output_text.delta"
 ITEM_ADDED = "response.output_item.added"
 COMPLETED = "response.completed"
+CONNECT_TIMEOUT_S = 5.0
+READ_GAP_S = 120.0
+WRITE_TIMEOUT_S = 120.0
+POOL_TIMEOUT_S = 5.0
+FIRST_BACKOFF_S = 0.5
+LAST_BACKOFF_S = 8.0
+MAX_JITTER_SHARE = 0.25
+RETRY_STATUSES = (
+    httpx.codes.REQUEST_TIMEOUT,
+    httpx.codes.CONFLICT,
+    httpx.codes.TOO_MANY_REQUESTS,
+)
 FAILED_ENDS = ("response.incomplete", "response.failed", "error")
 
 TextHandler = Callable[[str], Awaitable[None]]
+logger = logging.getLogger(__name__)
 VERDICT_PROMPT = (
     'Return a JSON object with two string fields, "verdict" and "rest". The user was asked to '
     "approve one action and answered in their own words, often through speech recognition that "
@@ -39,6 +55,27 @@ VERDICT_PROMPT = (
 
 class ModelError(Exception):
     pass
+
+
+class ReplyCut(ModelError):
+    pass
+
+
+class _Transient(Exception):
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.retry_after = retry_after
+
+
+class _TextRelay:
+    def __init__(self, handler: TextHandler) -> None:
+        self._handler = handler
+        self.handed = False
+
+    async def __call__(self, text: str) -> None:
+        self.handed = True
+        await self._handler(text)
 
 
 class Purpose(StrEnum):
@@ -81,6 +118,15 @@ class ModelReply:
     text: str
     reasoning: tuple[dict, ...]
     input_tokens: int | None = None
+    cached_tokens: int | None = None
+    output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+    @property
+    def usage(self) -> Usage:
+        return Usage(
+            self.input_tokens, self.cached_tokens, self.output_tokens, self.reasoning_tokens
+        )
 
 
 class Model:
@@ -89,13 +135,26 @@ class Model:
         settings: "Settings",
         record: "TaskRecord",
         transport: httpx.AsyncBaseTransport | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        jitter: Callable[[], float] = random.random,
     ) -> None:
         self._url = settings.openai_base_url.rstrip("/") + "/responses"
         self._key = settings.openai_api_key.get_secret_value()
         self._model = settings.openai_model
         self._params = dict(settings.openai_model_params)
         self._record = record
-        self._client = httpx.AsyncClient(transport=transport, timeout=None, follow_redirects=False)
+        self._retries = settings.model_retries
+        self._sleep = sleep
+        self._jitter = jitter
+        timeout = httpx.Timeout(
+            connect=CONNECT_TIMEOUT_S,
+            read=READ_GAP_S,
+            write=WRITE_TIMEOUT_S,
+            pool=POOL_TIMEOUT_S,
+        )
+        self._client = httpx.AsyncClient(
+            transport=transport, timeout=timeout, follow_redirects=False
+        )
 
     async def complete(
         self, items: list[dict], purpose: Purpose, on_text: TextHandler | None = None
@@ -136,8 +195,10 @@ class Model:
             purpose=purpose,
             text=reply.text,
             response=payload,
+            usage=reply.usage,
             elapsed_s=time.monotonic() - started,
         )
+        self._record.add_usage(purpose.value, reply.usage)
         return reply
 
     async def summarize(self, history: list[dict]) -> str:
@@ -182,6 +243,38 @@ class Model:
         await self._client.aclose()
 
     async def _send(self, body: dict, on_text: TextHandler | None) -> tuple[dict, ModelReply]:
+        relay = None if on_text is None else _TextRelay(on_text)
+        retries_used = 0
+        while True:
+            try:
+                payload = await self._attempt(body, relay)
+            except _Transient as failure:
+                if relay is not None and relay.handed:
+                    raise ReplyCut(
+                        f"model reply was cut off after it started to play: {failure.message}"
+                    ) from None
+                if retries_used >= self._retries:
+                    raise ModelError(failure.message) from None
+                wait_s = self._wait_s(retries_used, failure.retry_after)
+                logger.warning(
+                    "model request failed: %s; retry %d of %d in %.2f s",
+                    failure.message,
+                    retries_used + 1,
+                    self._retries,
+                    wait_s,
+                )
+                await self._sleep(wait_s)
+                retries_used += 1
+                continue
+            return payload, self._read_reply(payload)
+
+    def _wait_s(self, retries_used: int, retry_after: float | None) -> float:
+        if retry_after is not None:
+            return retry_after
+        backoff_s = min(FIRST_BACKOFF_S * 2**retries_used, LAST_BACKOFF_S)
+        return backoff_s * (1 - MAX_JITTER_SHARE * self._jitter())
+
+    async def _attempt(self, body: dict, on_text: TextHandler | None) -> Any:
         headers = {"Authorization": f"Bearer {self._key}"}
         try:
             async with self._client.stream(
@@ -189,13 +282,19 @@ class Model:
             ) as response:
                 if response.status_code != httpx.codes.OK:
                     await response.aread()
-                    raise ModelError(
-                        self._redact(f"model returned HTTP {response.status_code}: {response.text}")
-                    )
-                payload = await self._read_stream(response, on_text)
+                    self._raise_status(response)
+                return await self._read_stream(response, on_text)
+        except httpx.TransportError as error:
+            raise _Transient(self._redact(f"model request failed: {error!r}")) from None
         except httpx.HTTPError as error:
             raise ModelError(self._redact(f"model request failed: {error!r}")) from None
-        return payload, self._read_reply(payload)
+
+    def _raise_status(self, response: httpx.Response) -> None:
+        message = self._redact(f"model returned HTTP {response.status_code}: {response.text}")
+        status = response.status_code
+        if status in RETRY_STATUSES or status >= httpx.codes.INTERNAL_SERVER_ERROR:
+            raise _Transient(message, read_retry_after(response.headers.get("retry-after")))
+        raise ModelError(message)
 
     async def _read_stream(self, response: httpx.Response, on_text: TextHandler | None) -> Any:
         text = ""
@@ -213,7 +312,7 @@ class Model:
             text = grown_text(text, event)
             if kind == TEXT_DELTA and on_text is not None:
                 await on_text(text)
-        raise ModelError("model stream closed before its response ended")
+        raise _Transient("model stream closed before its response ended")
 
     def _read_event(self, data: str) -> dict:
         try:
@@ -246,11 +345,16 @@ class Model:
         usage = payload.get("usage")
         tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
         if type(tokens) is not int or tokens <= 0:
-            logging.getLogger(__name__).warning(
-                "No valid input token count. Cannot check history size."
-            )
+            logger.warning("No valid input token count. Cannot check history size.")
             tokens = None
-        return ModelReply(self._read_text(messages[0]), reasoning, tokens)
+        return ModelReply(
+            self._read_text(messages[0]),
+            reasoning,
+            tokens,
+            read_count(usage, "input_tokens_details", "cached_tokens"),
+            read_count(usage, "output_tokens"),
+            read_count(usage, "output_tokens_details", "reasoning_tokens"),
+        )
 
     def _read_text(self, message: dict) -> str:
         try:
@@ -267,6 +371,40 @@ class Model:
 
     def _redact(self, text: str) -> str:
         return text.replace(self._key, "[redacted]")
+
+
+def read_retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return seconds_until(value)
+    if seconds != seconds or seconds <= 0 or seconds == float("inf"):
+        return None
+    return seconds
+
+
+def seconds_until(http_date: str) -> float | None:
+    try:
+        moment = parsedate_to_datetime(http_date)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        return None
+    seconds = (moment - datetime.now(UTC)).total_seconds()
+    return seconds if seconds > 0 else None
+
+
+def read_count(usage: Any, *path: str) -> int | None:
+    value = usage
+    for name in path:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(name)
+    if type(value) is not int or value < 0:
+        return None
+    return value
 
 
 def grown_text(text: str, event: dict) -> str:

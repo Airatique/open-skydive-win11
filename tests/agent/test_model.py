@@ -1,5 +1,7 @@
 import asyncio
 import json
+from email.utils import format_datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -10,6 +12,7 @@ from open_skydive.agent.model import (
     RESERVED_MODEL_PARAMS,
     Model,
     ModelError,
+    ReplyCut,
     Verdict,
     VerdictReading,
     ModelReply,
@@ -40,6 +43,7 @@ def make_settings():
             "observe_wait_ms": 50,
             "sessions_dir": "tmp/sessions",
             "session_idle_s": 300,
+            "model_retries": 0,
         }
         return Settings(_env_file=None, **{**fields, **overrides})
 
@@ -517,3 +521,355 @@ def test_a_verdict_reading_sends_only_the_question_and_the_answer(make_settings,
 def test_an_invalid_verdict_reading_fails_loudly(make_settings, task_record, response):
     with pytest.raises(ModelError, match="approval reading"):
         read_verdict_once(make_settings, task_record, response)
+
+
+class Waits:
+    def __init__(self):
+        self.seconds: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.seconds.append(seconds)
+
+
+def complete_with_retries(
+    make_settings, task_record, handler, *, retries=2, on_text=None, jitter=lambda: 0.0
+):
+    waits = Waits()
+
+    async def go() -> ModelReply:
+        model = Model(
+            make_settings(model_retries=retries),
+            task_record,
+            transport=httpx.MockTransport(handler),
+            sleep=waits,
+            jitter=jitter,
+        )
+        try:
+            return await model.complete([{"role": "user", "content": "hi"}], Purpose.TURN, on_text)
+        finally:
+            await model.aclose()
+
+    return go, waits
+
+
+def scripted(*steps):
+    queue = list(steps)
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        step = queue.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    return handler, seen
+
+
+def test_the_client_has_a_short_connect_wait_and_a_read_gap(make_settings, task_record):
+    model = Model(make_settings(), task_record)
+
+    assert model._client.timeout == httpx.Timeout(connect=5.0, read=120.0, write=120.0, pool=5.0)
+
+
+def test_a_429_with_retry_after_waits_that_long_then_succeeds(make_settings, task_record):
+    handler, seen = scripted(
+        httpx.Response(429, text="slow down", headers={"retry-after": "3"}), reply("ok")
+    )
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    result = asyncio.run(go())
+
+    assert result.text == "ok"
+    assert len(seen) == 2
+    assert waits.seconds == [3.0]
+
+
+def test_a_retry_after_http_date_in_the_future_is_honored(make_settings, task_record):
+    date = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    handler, _ = scripted(httpx.Response(429, headers={"retry-after": date}), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    asyncio.run(go())
+
+    assert 25 < waits.seconds[0] <= 30
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "soon",
+        "-4",
+        "0",
+        "nan",
+        "inf",
+        format_datetime(datetime(2001, 1, 1, tzinfo=UTC), usegmt=True),
+    ],
+)
+def test_a_bad_or_past_retry_after_falls_back_to_the_backoff(make_settings, task_record, value):
+    handler, _ = scripted(httpx.Response(429, headers={"retry-after": value}), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    asyncio.run(go())
+
+    assert waits.seconds == [0.5]
+
+
+def test_a_missing_retry_after_uses_the_backoff(make_settings, task_record):
+    handler, _ = scripted(httpx.Response(429), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    asyncio.run(go())
+
+    assert waits.seconds == [0.5]
+
+
+def test_two_server_errors_then_success_double_the_backoff(make_settings, task_record):
+    handler, seen = scripted(httpx.Response(500), httpx.Response(503), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    result = asyncio.run(go())
+
+    assert result.text == "ok"
+    assert len(seen) == 3
+    assert waits.seconds == [0.5, 1.0]
+
+
+def test_the_backoff_stops_doubling_at_eight_seconds(make_settings, task_record):
+    handler, _ = scripted(*[httpx.Response(500)] * 6, reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler, retries=6)
+
+    asyncio.run(go())
+
+    assert waits.seconds == [0.5, 1.0, 2.0, 4.0, 8.0, 8.0]
+
+
+def test_jitter_cuts_each_backoff_by_up_to_a_quarter(make_settings, task_record):
+    handler, _ = scripted(httpx.Response(500), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler, jitter=lambda: 1.0)
+
+    asyncio.run(go())
+
+    assert waits.seconds == [0.375]
+
+
+def test_three_server_errors_fail_with_the_redacted_error(make_settings, task_record):
+    handler, seen = scripted(*[httpx.Response(500, text=f"boom {KEY}")] * 3)
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    with pytest.raises(ModelError) as raised:
+        asyncio.run(go())
+
+    assert not isinstance(raised.value, ReplyCut)
+    assert "500" in str(raised.value)
+    assert "boom" in str(raised.value)
+    assert KEY not in str(raised.value)
+    assert len(seen) == 3
+    assert len(waits.seconds) == 2
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
+def test_other_client_errors_are_never_retried(make_settings, task_record, status):
+    handler, seen = scripted(httpx.Response(status, text="no"), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    with pytest.raises(ModelError, match=str(status)):
+        asyncio.run(go())
+
+    assert len(seen) == 1
+    assert waits.seconds == []
+
+
+@pytest.mark.parametrize("status", [408, 409])
+def test_a_request_timeout_and_a_conflict_are_retried(make_settings, task_record, status):
+    handler, seen = scripted(httpx.Response(status), reply("ok"))
+    go, _ = complete_with_retries(make_settings, task_record, handler)
+
+    asyncio.run(go())
+
+    assert len(seen) == 2
+
+
+def test_a_connection_error_and_a_read_timeout_are_retried(make_settings, task_record):
+    def request():
+        return httpx.Request("POST", "http://gateway.test/v1/responses")
+
+    handler, seen = scripted(
+        httpx.ConnectError("refused", request=request()),
+        httpx.ReadTimeout("silent", request=request()),
+        reply("ok"),
+    )
+    go, _ = complete_with_retries(make_settings, task_record, handler)
+
+    result = asyncio.run(go())
+
+    assert result.text == "ok"
+    assert len(seen) == 3
+
+
+def test_a_stream_that_ends_without_its_completed_event_is_retried(make_settings, task_record):
+    cut = stream({"type": "response.output_text.delta", "delta": "{"})
+    handler, seen = scripted(cut, reply("ok"))
+    go, _ = complete_with_retries(make_settings, task_record, handler)
+
+    result = asyncio.run(go())
+
+    assert result.text == "ok"
+    assert len(seen) == 2
+
+
+def test_an_incomplete_response_is_never_retried(make_settings, task_record):
+    incomplete = stream({"type": "response.incomplete", "response": {"status": "incomplete"}})
+    handler, seen = scripted(incomplete, reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler)
+
+    with pytest.raises(ModelError, match="response.incomplete"):
+        asyncio.run(go())
+
+    assert len(seen) == 1
+    assert waits.seconds == []
+
+
+def test_zero_retries_fail_at_once(make_settings, task_record):
+    handler, seen = scripted(httpx.Response(500), reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler, retries=0)
+
+    with pytest.raises(ModelError, match="500"):
+        asyncio.run(go())
+
+    assert len(seen) == 1
+    assert waits.seconds == []
+
+
+def test_a_drop_after_text_reached_on_text_raises_reply_cut_and_is_not_retried(
+    make_settings, task_record
+):
+    heard: list[str] = []
+
+    async def on_text(text):
+        heard.append(text)
+
+    cut = stream(
+        {"type": "response.output_item.added", "item": {"type": "message"}},
+        {"type": "response.output_text.delta", "delta": '{"kind":'},
+    )
+    handler, seen = scripted(cut, reply("ok"))
+    go, waits = complete_with_retries(make_settings, task_record, handler, on_text=on_text)
+
+    with pytest.raises(ReplyCut):
+        asyncio.run(go())
+
+    assert heard == ['{"kind":']
+    assert len(seen) == 1
+    assert waits.seconds == []
+
+
+def test_a_transport_drop_mid_stream_after_text_raises_reply_cut(make_settings, task_record):
+    class Dropping(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            event = {"type": "response.output_text.delta", "delta": "{"}
+            yield f"data: {json.dumps(event)}\n\n".encode()
+            raise httpx.ReadError(f"lost {KEY}")
+
+    heard: list[str] = []
+
+    async def on_text(text):
+        heard.append(text)
+
+    handler, seen = scripted(httpx.Response(200, stream=Dropping()), reply("ok"))
+    go, _ = complete_with_retries(make_settings, task_record, handler, on_text=on_text)
+
+    with pytest.raises(ReplyCut) as raised:
+        asyncio.run(go())
+
+    assert heard == ["{"]
+    assert KEY not in str(raised.value)
+    assert len(seen) == 1
+
+
+def test_a_failure_before_any_text_retries_even_with_on_text(make_settings, task_record):
+    async def on_text(text):
+        raise AssertionError("no text was expected")
+
+    handler, seen = scripted(httpx.Response(502), reply("ok", chunks=[]))
+    go, _ = complete_with_retries(make_settings, task_record, handler, on_text=on_text)
+
+    result = asyncio.run(go())
+
+    assert result.text == "ok"
+    assert len(seen) == 2
+
+
+def test_a_request_without_on_text_retries_whole_even_after_partial_text(
+    make_settings, task_record
+):
+    cut = stream({"type": "response.output_text.delta", "delta": "{"})
+    handler, seen = scripted(cut, reply("ok"))
+    go, _ = complete_with_retries(make_settings, task_record, handler)
+
+    assert asyncio.run(go()).text == "ok"
+    assert len(seen) == 2
+
+
+def test_each_retry_is_logged_with_its_reason_and_wait(make_settings, task_record, caplog):
+    handler, _ = scripted(httpx.Response(503, text="busy"), reply("ok"))
+    go, _ = complete_with_retries(make_settings, task_record, handler)
+
+    with caplog.at_level("WARNING", logger="open_skydive.agent.model"):
+        asyncio.run(go())
+
+    assert "HTTP 503" in caplog.text
+    assert "busy" in caplog.text
+    assert "retry 1 of 2 in 0.50 s" in caplog.text
+
+
+def test_usage_is_read_from_the_response_and_recorded(make_settings, task_record):
+    response = {
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": "hi"}],
+            }
+        ],
+        "usage": {
+            "input_tokens": 120,
+            "input_tokens_details": {"cached_tokens": 80},
+            "output_tokens": 30,
+            "output_tokens_details": {"reasoning_tokens": 12},
+        },
+    }
+    handler, _ = scripted(stream(completed(response)), stream(completed(response)))
+    go, _ = complete_with_retries(make_settings, task_record, handler)
+
+    async def twice():
+        await go()
+        return await go()
+
+    result = asyncio.run(twice())
+
+    assert (result.input_tokens, result.cached_tokens) == (120, 80)
+    assert (result.output_tokens, result.reasoning_tokens) == (30, 12)
+    events = [
+        json.loads(line)
+        for line in (task_record.session.folder / "events.jsonl").read_text().splitlines()
+    ]
+    reply_event = next(e for e in events if e["kind"] == "model_reply")
+    assert reply_event["usage"] == {
+        "input_tokens": 120,
+        "cached_tokens": 80,
+        "output_tokens": 30,
+        "reasoning_tokens": 12,
+    }
+    summary = json.loads((task_record.session.folder / "session.json").read_text())
+    assert summary["usage"]["turn"]["requests"] == 2
+    assert summary["usage"]["turn"]["input_tokens"] == 240
+    assert summary["usage"]["turn"]["reasoning_tokens"] == 24
+
+
+def test_usage_the_provider_does_not_report_stays_unknown(make_settings, run_complete):
+    result = run_complete(make_settings(), lambda request: reply("ok"))
+
+    assert result.cached_tokens is None
+    assert result.output_tokens is None
+    assert result.reasoning_tokens is None
