@@ -49,8 +49,8 @@ from dexter_client import (
     Wait,
     open_session,
 )
-from pydantic import BaseModel
 from PIL import Image, ImageChops
+from pydantic import BaseModel
 from vla_client.screen import WindowInfo
 from vla_client.session import EndRule, LinkLoss, Phase, PointerEnd, PointerHow, SessionState
 from vla_protocol import Rect
@@ -72,6 +72,7 @@ logger = logging.getLogger(__name__)
 GATE_POLL_S = 0.05
 WAIT_POLL_S = 0.1
 SCREEN_NOISE = 24
+SCREEN_CHANGE_SHARE = 0.01
 TYPING_HOLD = "the user typing"
 QUESTION_HOLD = "an answer to the question"
 APPROVED = "approved"
@@ -272,15 +273,14 @@ class HeldWait(Wait):
 
     def run(self, controls, stopped: threading.Event) -> None:
         self.hold.wait(stopped)
-        display = controls.desktop.display_rects()[0]
         deadline = time.monotonic() + self.seconds
-        last = controls.session.frame(display)
+        last = controls.session.frame(None)
         changed_at = None
         while not stopped.wait(min(WAIT_POLL_S, max(0.0, deadline - time.monotonic()))):
             now = time.monotonic()
             if now >= deadline:
                 return
-            frame = controls.session.frame(display)
+            frame = controls.session.frame(None)
             if screen_changed(last, frame):
                 last, changed_at = frame, now
             elif changed_at is not None and now - changed_at >= self.still_s:
@@ -292,7 +292,9 @@ def screen_changed(before: bytes, after: bytes) -> bool:
         return False
     first = Image.open(io.BytesIO(before)).convert("L")
     second = Image.open(io.BytesIO(after)).convert("L")
-    return ImageChops.difference(first, second).getextrema()[1] > SCREEN_NOISE
+    difference = ImageChops.difference(first, second)
+    changed = sum(difference.histogram()[SCREEN_NOISE + 1 :])
+    return changed > SCREEN_CHANGE_SHARE * difference.width * difference.height
 
 
 class ApprovalStale(Exception):
