@@ -405,13 +405,10 @@ class Task:
             await self._launch(observation)
 
     def _needs_check(self, observation: Observation) -> bool:
-        if self._owes_turn:
+        streaming = any(call.taken for call in self._calls.values())
+        if self._owes_turn or (self._ended_batch and not streaming):
             return True
-        if any(call.taken for call in self._calls.values()):
-            return False
-        if self._ended_batch:
-            return True
-        if self._reported >= self._consumed + len(self._carried):
+        if streaming or self._reported >= self._consumed + len(self._carried):
             return False
         if observation.running:
             return not any(call.checking for call in self._calls.values())
