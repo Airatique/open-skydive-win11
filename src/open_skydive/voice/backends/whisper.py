@@ -12,7 +12,10 @@ from open_skydive.voice.transcription import (
 
 
 def load(model: str) -> StartUtterance:
-    ModelHolder.get_model(model, mx.float16)
+    try:
+        ModelHolder.get_model(model, mx.float16)
+    except Exception as error:
+        raise TranscriptionError(f"Cannot load the Whisper checkpoint {model}: {error}") from error
     decode = WhisperDecoder(model)
     return lambda utterance_id: Utterance(utterance_id, decode)
 

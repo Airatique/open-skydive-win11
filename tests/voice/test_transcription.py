@@ -510,7 +510,7 @@ def test_a_model_that_fails_to_load_fails_the_constructor(monkeypatch):
 
     monkeypatch.setattr(parakeet, "from_pretrained", broken)
 
-    with pytest.raises(OSError, match="no such model"):
+    with pytest.raises(TranscriptionError, match=f"Parakeet checkpoint {MODEL_ID}: no such model"):
         Transcriber(lambda: parakeet.load(MODEL_ID))
 
 

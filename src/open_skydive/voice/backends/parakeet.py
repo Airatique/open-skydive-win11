@@ -1,6 +1,6 @@
 import mlx.core as mx
 import numpy as np
-from parakeet_mlx import from_pretrained
+from parakeet_mlx import BaseParakeet, from_pretrained
 from parakeet_mlx.alignment import AlignedToken
 from parakeet_mlx.audio import get_logmel
 
@@ -15,13 +15,17 @@ WORD_START = " "
 
 
 def load(model: str) -> StartUtterance:
-    decode = ParakeetDecoder(model)
+    try:
+        weights = from_pretrained(model)
+    except Exception as error:
+        raise TranscriptionError(f"Cannot load the Parakeet checkpoint {model}: {error}") from error
+    decode = ParakeetDecoder(weights)
     return lambda utterance_id: Utterance(utterance_id, decode)
 
 
 class ParakeetDecoder:
-    def __init__(self, model_id: str) -> None:
-        self._model = from_pretrained(model_id)
+    def __init__(self, weights: BaseParakeet) -> None:
+        self._model = weights
 
     def __call__(self, samples: np.ndarray) -> list[Word]:
         try:

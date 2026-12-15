@@ -84,6 +84,13 @@ def test_empty_final_and_inference_failure(sdk):
         start(2).advance(bytes(9600), final=True)
 
 
+def test_an_unknown_checkpoint_fails_at_load_with_its_name(sdk):
+    sdk.load_model.side_effect = ValueError("unknown model")
+
+    with pytest.raises(TranscriptionError, match="GigaAM checkpoint mlx-community/x: unknown"):
+        load("mlx-community/x")
+
+
 def test_a_model_without_a_punctuated_head_fails_at_load(sdk):
     sdk.load_model.return_value.heads = {"raw": Mock()}
 

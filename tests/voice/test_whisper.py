@@ -46,6 +46,13 @@ def test_load_reads_the_weights_before_the_first_utterance(whisper):
     whisper.transcribe.assert_not_called()
 
 
+def test_a_checkpoint_that_cannot_load_fails_at_load_with_its_name(whisper):
+    whisper.holder.get_model.side_effect = OSError("repository not found")
+
+    with pytest.raises(TranscriptionError, match=f"Whisper checkpoint {MODEL}: repository"):
+        import_module(MODULE).load(MODEL)
+
+
 def test_segment_words_become_stripped_timed_words(whisper):
     whisper.transcribe.return_value = segments(
         (" Покажи", 0.0, 0.4), (" встречи", 0.4, 0.9), (" ", 0.9, 0.9), (" завтра.", 1.0, 1.5)
