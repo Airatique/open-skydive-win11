@@ -1,0 +1,105 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "open-skydive"
+version = "0.1.0"
+description = "Mac computer use by voice: local Parakeet hears the task, an agent loop plans and takes steers, and Dexter-1 moves the mouse"
+requires-python = ">=3.13,<3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "dexter-interfaces",
+    "dexter-client",
+    "dexter-adapter-mac; sys_platform == 'darwin'",
+    "click>=8.1,<9",
+    "httpx>=0.27,<1",
+    "numpy>=2.0,<3",
+    "pydantic>=2.12,<3",
+    "pydantic-settings>=2.13,<3",
+    "pyside6>=6.10,<7",
+    "webrtcvad-wheels>=2.0.14,<3",
+    "pynput>=1.7,<2; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa>=12.0,<13; sys_platform == 'darwin'",
+    "parakeet-mlx>=0.8.1",
+]
+
+[project.scripts]
+open-skydive = "open_skydive.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/open_skydive"]
+
+[tool.uv.sources]
+dexter-interfaces = { path = "dexter/src/interfaces", editable = true }
+dexter-client = { path = "dexter/src/client", editable = true }
+dexter-adapter-mac = { path = "dexter/src/adapters/mac", editable = true }
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+preview = true
+explicit-preview-rules = true
+select = [
+    "E4", "E7", "E9", "F",
+    "I",
+    "B", "UP", "SIM", "RET", "C4",
+    "FBT",
+    "PLC0415",
+    "T201",
+    "S110", "S112", "BLE001", "TRY203",
+    "C901", "PLR0912",
+    "PLR2004",
+    "ARG001", "RUF100", "ERA001",
+    "PT",
+    "RUF012", "RUF009",
+]
+ignore = ["SIM105", "UP042", "C408", "PT006", "UP047", "FBT003", "RET504", "C420", "SIM117", "SIM102"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLR2004", "FBT", "ARG001"]
+
+[tool.black]
+target-version = ["py313"]
+line-length = 100
+
+[tool.pylint.main]
+disable = ["all"]
+enable = ["duplicate-code", "too-many-lines"]
+
+[tool.pylint.format]
+max-module-lines = 1000
+
+[tool.importlinter]
+root_packages = ["open_skydive"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "open_skydive never imports Steelman's private packages"
+type = "forbidden"
+source_modules = ["open_skydive"]
+forbidden_modules = ["steel_agent", "steel_vla_client", "steel_vla_protocol", "agent_protocol"]
+allow_indirect_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+timeout = 300
+
+[dependency-groups]
+dev = [
+    "black==26.5.1",
+    "import-linter",
+    "pre-commit>=4.3,<5",
+    "pylint",
+    "pytest>=9.0.2,<9.2",
+    "pytest-cov>=7.0.0,<8",
+    "pytest-qt>=4.5,<5",
+    "pytest-timeout>=2.4.0",
+    "ruff==0.15.6",
+    "ty>=0.0.74",
+]

@@ -1,0 +1,30 @@
+# Worktrees
+.worktrees/
+
+# Temp
+tmp/
+*.log
+
+# uv
+uv.lock
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Cache
+.coverage
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,51 @@
+import importlib
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+CHECKOUT = Path(__file__).resolve().parents[1]
+PRIVATE_PACKAGES = ["steel_agent", "steel_vla_client", "steel_vla_protocol", "agent_protocol"]
+
+
+@pytest.mark.parametrize(
+    ("module", "source"),
+    [
+        ("dexter_client", "dexter/src/client"),
+        ("vla_client", "dexter/src/interfaces"),
+        ("vla_protocol", "dexter/src/interfaces"),
+        ("dexter_adapter_mac", "dexter/src/adapters/mac"),
+    ],
+)
+def test_dexter_packages_load_from_this_checkouts_submodule(module, source):
+    loaded = importlib.import_module(module)
+    assert Path(loaded.__file__).resolve().is_relative_to(CHECKOUT / source)
+
+
+def test_the_mac_adapter_and_client_entry_points_import():
+    from dexter_adapter_mac import MacAdapter  # noqa: PLC0415
+    from dexter_client import connect  # noqa: PLC0415
+
+    assert callable(connect)
+    assert callable(MacAdapter)
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "PySide6.QtQuick",
+        "PySide6.QtMultimedia",
+        "parakeet_mlx",
+        "mlx.core",
+        "webrtcvad",
+        "numpy",
+        "httpx",
+    ],
+)
+def test_shared_app_dependencies_import(module):
+    importlib.import_module(module)
+
+
+@pytest.mark.parametrize("module", PRIVATE_PACKAGES)
+def test_private_steelman_packages_are_not_installed(module):
+    assert importlib.util.find_spec(module) is None

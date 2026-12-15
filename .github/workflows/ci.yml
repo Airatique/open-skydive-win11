@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  draft:
+    if: github.event.action == 'synchronize'
+    uses: Steelman-Labs/.github/.github/workflows/pr-draft.yml@main
+    with:
+      runs_on: steelman-cpu
+    secrets: inherit
+  ci:
+    if: github.event.action != 'synchronize'
+    uses: Steelman-Labs/.github/.github/workflows/python-ci.yml@main
+    with:
+      package_dir: src
+      pytest_args: tests/ -v
+      runs_on: steelman-cpu
+    secrets: inherit

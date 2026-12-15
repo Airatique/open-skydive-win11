@@ -1,0 +1,8 @@
+repos:
+- repo: https://github.com/Steelman-Labs/.github
+  rev: 0e7fdeccb8f448be194fd64cfd9d7c73c57a0ae8
+  hooks:
+  - id: steelman
+    args:
+    - --package-dir
+    - src
