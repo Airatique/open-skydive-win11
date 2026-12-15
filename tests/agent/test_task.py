@@ -1133,7 +1133,7 @@ def test_the_agent_repairs_a_held_batch_over_the_real_desktop_and_player(
     monkeypatch.setattr(session_module, "make_thin_session", factory)
 
     async def body():
-        desktop = Desktop(adapter, ADDRESS, 3.0, 1.0, 4, 3)
+        desktop = Desktop(adapter, ADDRESS, 3.0, 1.0, 4, 3, 1.0)
         conversation = Conversation(load_prompt(), reply_schema())
         h = Harness(task_record, desktop=desktop, conversation=conversation)
         h.start()
@@ -1878,7 +1878,7 @@ def test_recorded_speech_reaches_the_player_before_the_last_correction(monkeypat
     async def body():
         h = Harness(
             task_record,
-            desktop=Desktop(adapter, ADDRESS, 3.0, 1.0, 4, 3),
+            desktop=Desktop(adapter, ADDRESS, 3.0, 1.0, 4, 3, 1.0),
             real=True,
         )
         h.start()

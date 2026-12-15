@@ -1,15 +1,18 @@
 import asyncio
 import dataclasses
 import importlib.util
+import io
 import itertools
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import dexter_client.session as session_module
 import pytest
+from PIL import Image
 from dexter_client import (
     ActiveStep,
     Ended,
@@ -143,7 +146,7 @@ class Rig:
         self.factory.configure = fakes.fake_thin.FakeThin.ready
         monkeypatch.setattr(session_module, "make_thin_session", self.factory)
         self.screen = self.adapter.fake_desktop
-        self.desktop = Desktop(self.adapter, ADDRESS, 3.0, 1.0, 4, 3)
+        self.desktop = Desktop(self.adapter, ADDRESS, 3.0, 1.0, 4, 3, 1.0)
 
     @property
     def thin(self):
@@ -1711,3 +1714,33 @@ def test_an_action_hold_opens_only_after_every_reason_is_released():
 
     assert hold.released.is_set()
     hold.wait(threading.Event())
+
+
+def jpeg_filled(view, color):
+    buffer = io.BytesIO()
+    Image.new("RGB", (view.w, view.h), color).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def timed_wait(rig, seconds):
+    started = time.monotonic()
+    submit(rig, wait("w", seconds))
+    news = rig.settle()
+    assert any(line.startswith("w wait") and line.endswith("done") for line in news.results)
+    return time.monotonic() - started
+
+
+def test_a_wait_ends_once_the_screen_changed_and_then_stayed_still(rig, monkeypatch):
+    loaded_at = time.monotonic() + 0.3
+    monkeypatch.setattr(
+        rig.thin,
+        "frame",
+        lambda view: jpeg_filled(view, "black" if time.monotonic() > loaded_at else "white"),
+    )
+
+    assert timed_wait(rig, 10) < 3
+
+
+def test_a_wait_on_a_screen_that_never_changes_runs_its_full_time(rig):
+    assert timed_wait(rig, 1.5) >= 1.5
+
