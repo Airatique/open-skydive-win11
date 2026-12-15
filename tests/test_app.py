@@ -94,6 +94,7 @@ class FakeTask:
         self.hang = None
         self.keyboard = []
         self.on_stop = None
+        self.started = threading.Event()
 
     def hold_keyboard(self):
         self.keyboard.append("hold")
@@ -124,6 +125,7 @@ class FakeTask:
             self.on_stop()
 
     async def run(self):
+        self.started.set()
         try:
             while True:
                 item = await asyncio.to_thread(self.inbox.get, True, INBOX_WAIT_S)
@@ -2031,6 +2033,20 @@ def test_an_instruction_the_finishing_task_refuses_goes_to_a_new_task(rig):
     assert rig.tasks[0].sent == [("draw a box", None)]
     assert rig.tasks[1].sent == [("make it blue", None)]
     assert rig.panel.running
+
+
+def test_a_new_task_starts_only_after_the_finishing_task_ends(rig, qtbot):
+    rig.app.submit("draw a box")
+    first = rig.tasks[0]
+    first.hang = threading.Event()
+    first.refuses = True
+    first.stop()
+    speak(rig, "make it blue")
+
+    assert not rig.tasks[1].started.wait(0.3)
+    first.hang.set()
+    qtbot.waitUntil(rig.tasks[1].started.is_set, timeout=5000)
+    assert first.finished.is_set()
 
 
 def test_dexter_starts_the_first_instruction_while_speech_goes_on(build_stack, qtbot):

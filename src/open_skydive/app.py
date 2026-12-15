@@ -129,6 +129,7 @@ class App(QObject):
         self._utterance_pcm: dict[int, bytes] = {}
         self._conversation = make_conversation()
         self._run: Run | None = None
+        self._last_pump: Future | None = None
         self._stopping: set[Run] = set()
         self._heard: dict[int, Heard] = {}
         self._listening = False
@@ -403,8 +404,12 @@ class App(QObject):
 
     def _start_pump(self, run: Run) -> None:
         future: Future = Future()
+        previous = self._last_pump
+        self._last_pump = future
 
         def run_pump() -> None:
+            if previous is not None:
+                wait([previous], timeout=SHUTDOWN_WAIT_S)
             try:
                 future.set_result(asyncio.run(self._pump(run)))
             except Exception as error:  # noqa: BLE001
