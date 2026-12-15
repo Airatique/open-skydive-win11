@@ -11,7 +11,9 @@ from dexter_client.permissions import ensure_permissions
 from pynput import keyboard
 from PySide6.QtCore import QCoreApplication, QObject, QThread, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QWindow
+from PySide6.QtQuick import QQuickWindow
 
+from open_skydive.adapters.panel_mouse import PanelMouse
 
 AppKit: Any = _AppKit
 Quartz: Any = _Quartz
@@ -31,6 +33,7 @@ LISTENER_SETTLE_S = 0.2
 
 PynputKey = keyboard.Key | keyboard.KeyCode | None
 ListenerFactory = Callable[..., Any]
+PanelMouseFactory = Callable[[QQuickWindow, int], Any]
 
 
 MICROPHONE_REASON = "OpenSkydive listens to your voice to hear the task you ask it to do."
@@ -178,15 +181,18 @@ class Mac:
         workspace: Workspace | None = None,
         input_monitoring: InputMonitoring | None = None,
         own_pid: int | None = None,
+        panel_mouse_factory: PanelMouseFactory = PanelMouse,
     ) -> None:
-        self.adapter = MacAdapter() if adapter is None else adapter
+        self.own_pid = os.getpid() if own_pid is None else own_pid
+        self.adapter = MacAdapter(hidden_app_pid=self.own_pid) if adapter is None else adapter
         self.listener_factory = listener_factory
         self.clock = clock
         self.workspace = AppKitWorkspace() if workspace is None else workspace
         self.input_monitoring = (
             QuartzInputMonitoring() if input_monitoring is None else input_monitoring
         )
-        self.own_pid = os.getpid() if own_pid is None else own_pid
+        self.panel_mouse_factory = panel_mouse_factory
+        self.panel_mouse: Any = None
         self.activation_observer: Any = None
         self.target: Any = None
         self.listener: Any = None
@@ -194,7 +200,14 @@ class Mac:
         self.started = False
         self.closed = False
 
-    def start(self, shortcut: str, toggle: Callable[[], None], stop: Callable[[], None]) -> None:
+    def start(
+        self,
+        shortcut: str,
+        toggle: Callable[[], None],
+        stop: Callable[[], None],
+        panel: QQuickWindow,
+        panel_mouse_failed: Callable[[str], None],
+    ) -> None:
         if self.closed:
             raise RuntimeError("The Mac integration is closed.")
         if self.started:
@@ -216,6 +229,9 @@ class Mac:
         )
         self.listener.start()
         self.require_listening()
+        self.panel_mouse = self.panel_mouse_factory(panel, self.own_pid)
+        self.panel_mouse.failed.connect(panel_mouse_failed)
+        self.panel_mouse.start()
 
     def place(self, panel: QWindow, notices: QWindow) -> None:
         area = QGuiApplication.primaryScreen().availableGeometry()
@@ -264,6 +280,9 @@ class Mac:
         if self.listener is not None:
             self.listener.stop()
             self.listener = None
+        if self.panel_mouse is not None:
+            self.panel_mouse.close()
+            self.panel_mouse = None
 
     def request_permissions(self) -> list[str]:
         with self.adapter.permissions() as permissions:

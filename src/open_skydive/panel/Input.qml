@@ -56,7 +56,7 @@ Window {
     readonly property color micAccent: "#ff9f0a"
     readonly property color transcribingAccent: "#8e5e15"
     readonly property color restingBlue: "#0a84ff"
-    readonly property int baseFlags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    readonly property int baseFlags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput
 
     signal submitted(string text)
     signal choicePicked(int index)
@@ -67,7 +67,6 @@ Window {
     function beginTyping() {
         menuOpen = false
         typing = true
-        flags = baseFlags
         requestActivate()
         field.forceActiveFocus()
     }
@@ -76,7 +75,6 @@ Window {
         typing = false
         field.text = ""
         field.focus = false
-        flags = baseFlags | Qt.WindowDoesNotAcceptFocus
     }
 
     function toggleTyping() {
@@ -118,7 +116,7 @@ Window {
     }
 
     visible: shown
-    flags: baseFlags | Qt.WindowDoesNotAcceptFocus
+    flags: typing ? baseFlags : baseFlags | Qt.WindowDoesNotAcceptFocus
     color: "transparent"
     width: panelWidth
     height: orbRow.height + below.height + bottomMargin
@@ -286,6 +284,7 @@ Window {
                 id: orbArea
                 objectName: "orbArea"
                 property point pressPoint
+                property point windowAtPress
                 property bool dragging: false
                 anchors.fill: parent
                 anchors.margins: -4
@@ -302,16 +301,19 @@ Window {
                 onPressed: function (mouse) {
                     tooltipTimer.stop()
                     root.tooltipReady = false
-                    pressPoint = Qt.point(mouse.x, mouse.y)
+                    pressPoint = mapToGlobal(mouse.x, mouse.y)
+                    windowAtPress = Qt.point(root.x, root.y)
                     dragging = false
                 }
                 onPositionChanged: function (mouse) {
-                    if (dragging || !(mouse.buttons & Qt.LeftButton))
+                    if (!(mouse.buttons & Qt.LeftButton))
                         return
-                    if (Math.hypot(mouse.x - pressPoint.x, mouse.y - pressPoint.y) <= Qt.styleHints.startDragDistance)
+                    var now = mapToGlobal(mouse.x, mouse.y)
+                    if (!dragging && Math.hypot(now.x - pressPoint.x, now.y - pressPoint.y) <= Qt.styleHints.startDragDistance)
                         return
                     dragging = true
-                    root.startSystemMove()
+                    root.x = windowAtPress.x + now.x - pressPoint.x
+                    root.y = windowAtPress.y + now.y - pressPoint.y
                 }
                 onClicked: function (mouse) {
                     if (mouse.button === Qt.RightButton)

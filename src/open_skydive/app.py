@@ -206,7 +206,13 @@ class App(QObject):
             missing = self._mac.request_permissions() + self._microphone.request_permission()
             if missing:
                 raise PermissionsNeeded(missing)
-            self._mac.start(self._settings.listen_shortcut, self.toggle_listening, self.stop)
+            self._mac.start(
+                self._settings.listen_shortcut,
+                self.toggle_listening,
+                self.stop,
+                self._panel.input_window,
+                self._panel.notify,
+            )
         except STARTUP_ERRORS as error:
             self._startup_error = str(error)
             logger.error("startup stopped: %s", self._startup_error)

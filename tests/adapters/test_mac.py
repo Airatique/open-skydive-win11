@@ -135,8 +135,34 @@ class FakeAdapter:
         yield self.permission_checks
 
 
+class FakeFailedSignal:
+    def __init__(self):
+        self.slots = []
+
+    def connect(self, slot):
+        self.slots.append(slot)
+
+
+class FakePanelMouse:
+    def __init__(self, window, own_pid):
+        self.window = window
+        self.own_pid = own_pid
+        self.failed = FakeFailedSignal()
+        self.started = False
+        self.closed = 0
+
+    def start(self):
+        self.started = True
+
+    def close(self):
+        self.closed += 1
+
+
 class Rig:
     def __init__(self, missing=(), monitoring=True, listener_alive=True):
+        self.panel_mice = []
+        self.panel_window = object()
+        self.mouse_failures = []
         self.listener_alive = listener_alive
         self.input_monitoring = FakeInputMonitoring(monitoring)
         self.clock = FakeClock()
@@ -150,7 +176,13 @@ class Rig:
             workspace=self.workspace,
             input_monitoring=self.input_monitoring,
             own_pid=OWN_PID,
+            panel_mouse_factory=self.make_panel_mouse,
         )
+
+    def make_panel_mouse(self, window, own_pid):
+        made = FakePanelMouse(window, own_pid)
+        self.panel_mice.append(made)
+        return made
 
     def make_listener(self, on_press, on_release):
         listener = FakeListener(on_press, on_release)
@@ -160,7 +192,11 @@ class Rig:
 
     def start(self, shortcut="alt_r"):
         self.mac.start(
-            shortcut, lambda: self.calls.append("toggle"), lambda: self.calls.append("stop")
+            shortcut,
+            lambda: self.calls.append("toggle"),
+            lambda: self.calls.append("stop"),
+            self.panel_window,
+            self.mouse_failures.append,
         )
         return self.listeners[-1]
 
@@ -174,6 +210,22 @@ def rig(qapp):
 
 def test_the_production_mac_exposes_a_dexter_mac_adapter(qapp):
     assert isinstance(Mac().adapter, MacAdapter)
+
+
+def test_the_production_mac_hides_its_own_windows_from_dexter(qapp):
+    assert Mac(own_pid=4242).adapter.hidden_app_pid == 4242
+
+
+def test_start_routes_the_user_mouse_to_the_panel_and_close_stops_it(rig):
+    rig.start()
+
+    (panel_mouse,) = rig.panel_mice
+    assert (panel_mouse.window, panel_mouse.own_pid) == (rig.panel_window, OWN_PID)
+    assert panel_mouse.started
+    assert panel_mouse.failed.slots == [rig.mouse_failures.append]
+    rig.mac.close()
+    rig.mac.close()
+    assert panel_mouse.closed == 1
 
 
 def test_start_starts_the_listener(rig):
@@ -432,6 +484,8 @@ def test_callbacks_from_the_listener_thread_run_on_the_main_thread(rig, qtbot):
         "alt_r",
         lambda: threads.append(QThread.currentThread()),
         lambda: threads.append(QThread.currentThread()),
+        rig.panel_window,
+        rig.mouse_failures.append,
     )
     listener = rig.listeners[-1]
 

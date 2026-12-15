@@ -74,6 +74,8 @@ A failed pointer action can hold later steps so typing does not land in the wron
 
 A question pauses execution and keeps the queued steps. The agent can wait for you to finish a thought and ask when it needs a decision only you can make. An approval applies to the specific action and question that prompted it. A delayed answer cannot approve a replacement request.
 
+The panel, notices and caption are left out of Dexter's screen capture, so neither model sees them. Every app window ignores the mouse. In `adapters/panel_mouse.py`, an event tap hands your own clicks on panel controls to the panel and lets Dexter's clicks pass to the app below.
+
 Typing in the panel holds keyboard actions until focus returns. Muting turns off listening while work continues. Pressing Escape twice stops the task, releases held input and turns off listening. Late transcripts cannot restart the task.
 
 After completion or Stop, you can say “Make them bigger” and still refer to the boxes. For long conversations, a background request summarizes older completed exchanges. It replaces only the matching history prefix, preserving corrections that arrived meanwhile. Choose New conversation from the tray while idle to clear that history.

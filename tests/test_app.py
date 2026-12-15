@@ -256,11 +256,12 @@ class FakeMac:
     def cursor(self):
         return self.cursor_at
 
-    def start(self, shortcut, toggle, stop):
+    def start(self, shortcut, toggle, stop, panel, panel_mouse_failed):
         if self.start_error is not None:
             raise self.start_error
         self.panel.calls.append("mac.start")
         self.shortcut, self.toggle, self.stop = shortcut, toggle, stop
+        self.guarded_panel, self.panel_mouse_failed = panel, panel_mouse_failed
 
     def place(self, panel, notices):
         self.panel.calls.append("mac.place")
@@ -450,6 +451,9 @@ def test_start_shows_the_model_and_where_data_goes_before_any_task(rig):
     assert "https://models.example.com/v1" in text
     assert "Audio stays on this Mac" in text
     assert rig.panel.calls[1:] == ["mac.place", "show", "mac.start"]
+    assert rig.mac.guarded_panel is rig.panel.input_window
+    rig.mac.panel_mouse_failed("The panel stopped taking your clicks: tap gone")
+    assert rig.panel.notices[-1] == "The panel stopped taking your clicks: tap gone"
     assert rig.mac.shortcut == "alt_r"
     assert rig.tasks == []
 

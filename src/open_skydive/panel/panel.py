@@ -9,8 +9,7 @@ import shiboken6
 from PySide6.QtCore import SIGNAL, QElapsedTimer, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QWindow
 from PySide6.QtQml import QQmlComponent, QQmlEngine
-
-from open_skydive.panel.hover import InactiveHover
+from PySide6.QtQuick import QQuickWindow
 
 if TYPE_CHECKING:
     from open_skydive.desktop import BatchStep
@@ -63,7 +62,6 @@ class Panel(QObject):
         QObject.setParent(engine, self)
         self._engine: QQmlEngine | None = engine
         self._notices: list[str] = []
-        self._hover = InactiveHover([self._input, self._notices_root], self)
         QObject.connect(self._input, SIGNAL("submitted(QString)"), self._forward_submitted)
         QObject.connect(self._input, SIGNAL("choicePicked(int)"), self._forward_choice)
         QObject.connect(self._input, SIGNAL("toggleRequested()"), self._forward_toggle)
@@ -72,7 +70,7 @@ class Panel(QObject):
         QObject.connect(self._input, SIGNAL("typingChanged()"), self._forward_typing)
 
     @property
-    def input_window(self) -> QWindow:
+    def input_window(self) -> QQuickWindow:
         return self._input
 
     @property
@@ -151,7 +149,6 @@ class Panel(QObject):
     def close(self) -> None:
         if self._engine is None:
             return
-        shiboken6.delete(self._hover)
         for timer in self.findChildren(QTimer):
             timer.stop()
             shiboken6.delete(timer)
@@ -161,10 +158,10 @@ class Panel(QObject):
         shiboken6.delete(self._engine)
         self._engine = None
 
-    def _load(self, engine: QQmlEngine, name: str) -> QWindow:
+    def _load(self, engine: QQmlEngine, name: str) -> QQuickWindow:
         component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIRECTORY / name)))
         window = component.create()
-        if not isinstance(window, QWindow):
+        if not isinstance(window, QQuickWindow):
             raise RuntimeError(f"{name} failed to load: {component.errorString()}")
         QObject.setParent(window, self)
         return window

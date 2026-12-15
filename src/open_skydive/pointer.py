@@ -7,6 +7,7 @@ from vla_client.screen import Desktop, MouseCommand, ScreenPoint, WindowInfo
 from vla_client.session import PointerEnd
 from vla_protocol import Rect
 
+
 def contains(rect: Rect, point: ScreenPoint) -> bool:
     return rect.x <= point.x < rect.x + rect.w and rect.y <= point.y < rect.y + rect.h
 
