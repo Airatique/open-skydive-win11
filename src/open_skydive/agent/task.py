@@ -743,7 +743,8 @@ class Task:
             if isinstance(reply, Edit) and current.held is None:
                 reply = await self._execute_edit(call, reply, current)
             else:
-                apply = partial(self._apply_unless_stopped, keep_hold=call.observation.held is None)
+                seen = call.observation.held == current.held
+                apply = partial(self._apply_unless_stopped, keep_hold=not seen)
                 reply = await self._call(apply, reply, call.observation)
             self._record.event(
                 EventKind.ACTIONS_APPLIED,

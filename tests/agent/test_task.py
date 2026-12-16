@@ -1817,6 +1817,36 @@ async def test_an_edit_written_before_a_hold_cannot_release_it(h):
     assert "held at b" in refused["note"]
 
 
+@scenario
+async def test_an_edit_written_for_one_hold_cannot_release_another(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.until(lambda: h.desktop.applied(), "submit")
+    h.desktop.show(False, held="a", pending=("b",), results=("a failed",))
+    await h.model_called(2)
+    h.desktop.show(False, held="b", results=("a done", "b failed"))
+    await asyncio.sleep(0.05)
+    h.model.release(text_of("edit_c"))
+    await h.until(lambda: any(e["kind"] == "reply_refused" for e in recorded(h)), "refusal")
+
+    assert h.desktop.edits == []
+    refused = next(e for e in recorded(h) if e["kind"] == "reply_refused")
+    assert "held at b" in refused["note"]
+
+
+@scenario
+async def test_an_edit_written_for_the_current_hold_releases_it(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.until(lambda: h.desktop.applied(), "submit")
+    h.desktop.show(False, held="a", pending=("b",), results=("a failed",))
+    await h.model_called(2)
+    h.model.release(text_of("edit_c"))
+    await h.until(lambda: h.desktop.edits, "edit")
+
+    assert all(e["kind"] != "reply_refused" for e in recorded(h))
+
+
 async def lookahead_edit_after_a_complete_batch(h):
     await play_last_of_two(h)
     h.desktop.show(False, results=("b done",))
