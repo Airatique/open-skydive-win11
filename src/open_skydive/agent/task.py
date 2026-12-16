@@ -44,7 +44,7 @@ from open_skydive.agent.reply import (
     proposed_actions,
     streamed_reply,
 )
-from open_skydive.desktop import HELD_DURING_REPLY, ActionRefused, ApprovalStale, report_lines
+from open_skydive.desktop import ActionRefused, ApprovalStale, report_lines
 from open_skydive.session_record import EventKind, call_fields
 
 if TYPE_CHECKING:
@@ -738,14 +738,13 @@ class Task:
             problem = self._plan.step_problem(
                 reply, current.pending, current.held, running=current.running
             )
-            if call.lookahead and current.held is not None:
-                problem = HELD_DURING_REPLY.format(current.held)
             if problem:
                 raise ActionRefused(problem)
             if isinstance(reply, Edit) and current.held is None:
                 reply = await self._execute_edit(call, reply, current)
             else:
-                reply = await self._call(self._apply_unless_stopped, reply, call.observation)
+                apply = partial(self._apply_unless_stopped, keep_hold=call.observation.held is None)
+                reply = await self._call(apply, reply, call.observation)
             self._record.event(
                 EventKind.ACTIONS_APPLIED,
                 **call.fields,

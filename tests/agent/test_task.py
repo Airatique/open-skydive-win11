@@ -1800,6 +1800,23 @@ async def test_a_lookahead_submit_with_coordinates_is_refused(h):
     assert "cannot use coordinates" in refused["note"]
 
 
+@scenario
+async def test_an_edit_written_before_a_hold_cannot_release_it(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.until(lambda: h.desktop.applied(), "submit")
+    h.desktop.show(running=True, pending=("b",), results=("a done",))
+    await h.model_called(2)
+    h.desktop.show(False, held="b", results=("b failed",))
+    await asyncio.sleep(0.05)
+    h.model.release(text_of("edit_c"))
+    await h.until(lambda: any(e["kind"] == "reply_refused" for e in recorded(h)), "refusal")
+
+    assert h.desktop.edits == []
+    refused = next(e for e in recorded(h) if e["kind"] == "reply_refused")
+    assert "held at b" in refused["note"]
+
+
 async def lookahead_edit_after_a_complete_batch(h):
     await play_last_of_two(h)
     h.desktop.show(False, results=("b done",))
@@ -1858,8 +1875,12 @@ async def test_a_held_batch_keeps_the_progress_check(h):
     await h.model_called(2)
     h.desktop.show(False, held="b")
     h.model.release(text_of("edit_b"))
-    await h.until(lambda: len(h.desktop.applied()) == 2, "held edit")
+    await h.model_called(3)
+
     assert h.model.cancelled == 0
+    assert len(h.desktop.applied()) == 1
+    refused = next(e for e in recorded(h) if e["kind"] == "reply_refused")
+    assert "held at b" in refused["note"]
 
 
 async def start_compression(h):
