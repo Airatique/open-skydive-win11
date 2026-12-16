@@ -75,6 +75,7 @@ WAIT_POLL_S = 0.1
 SCREEN_NOISE = 24
 SCREEN_CHANGE_SHARE = 0.01
 BATCH_ENDED_DURING_CHECK = "The batch ended during the check. Verify the current screen."
+HELD_DURING_REPLY = "The batch is held at {}. Nothing after it was added. Check the current screen."
 TYPING_HOLD = "the user typing"
 QUESTION_HOLD = "an answer to the question"
 APPROVED = "approved"
@@ -399,6 +400,7 @@ class Observation:
     confirming: ConfirmRequest | None = None
     steps: tuple[BatchStep, ...] = ()
     windows: tuple[WindowInfo, ...] = ()
+    batch_size: int = 0
 
     @property
     def pointer_ready(self) -> bool:
@@ -743,6 +745,7 @@ class Desktop:
             confirming=self.confirm_request(session, report),
             steps=self.steps_of(report, held),
             windows=session.windows(),
+            batch_size=self.batch_size(),
         )
         if observation.results or observation.refusals or not observation.running:
             observation.capture()
@@ -758,6 +761,10 @@ class Desktop:
                 )
                 for step_id in playing + queued
             )
+
+    def batch_size(self) -> int:
+        with self.guard:
+            return 0 if self.batch is None else len(self.batch.ids)
 
     def board(self) -> tuple[BatchStep, ...]:
         with self.guard:
@@ -854,6 +861,10 @@ class Desktop:
                 batch = self.batch
                 if batch is None:
                     raise ActionRefused("The batch ended. Verify the current screen.")
+                progress = batch.progress()
+                if progress.status is BatchStatus.HELD:
+                    assert progress.held is not None
+                    raise ActionRefused(HELD_DURING_REPLY.format(progress.held.id))
                 try:
                     result = batch.edit(Change(tuple(actions), ()))
                 except BatchEnded as error:
