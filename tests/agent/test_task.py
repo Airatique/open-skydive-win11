@@ -19,7 +19,13 @@ from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.event import PointerNotices, TaskEvent
 from open_skydive.agent.model import ModelError, ModelReply, Verdict, VerdictReading
 from open_skydive.agent.reply import Edit, load_prompt, parse_reply, reply_schema
-from open_skydive.desktop import ActionRefused, BatchStep, Desktop, PointerProblem
+from open_skydive.desktop import (
+    HELD_DURING_REPLY,
+    ActionRefused,
+    BatchStep,
+    Desktop,
+    PointerProblem,
+)
 from open_skydive.settings import Timings
 
 OBSERVE_WAIT_MS = 1
@@ -192,9 +198,14 @@ class FakeDesktop:
         self.results = results
         self.refusals = refusals
 
-    def apply_check(self, reply, observation):
+    def apply_check(self, reply, observation, *, keep_hold=False):
+        self.refuse_if_held(keep_hold=keep_hold)
         self.apply(reply, observation)
         return reply
+
+    def refuse_if_held(self, *, keep_hold):
+        if keep_hold and self.current.held is not None:
+            raise ActionRefused(HELD_DURING_REPLY.format(self.current.held))
 
     def apply(self, reply, observation):
         if self.apply_error is not None:
@@ -214,6 +225,7 @@ class FakeDesktop:
     def append_actions(self, actions, observation):
         if self.apply_error is not None:
             raise self.apply_error
+        self.refuse_if_held(keep_hold=True)
         self.calls.append(("append_actions", [a.id for a in actions]))
         self.edits.append(Edit(kind="edit", set=actions))
         pending = self.current.pending + tuple(a.id for a in actions)
@@ -1730,6 +1742,48 @@ async def test_a_plan_written_after_the_streamed_steps_is_kept(h):
     changes = [e for e in recorded(h) if e["kind"] == "plan_changed"]
     assert changes[-1]["items"][0]["item"] == "Write the agenda title"
     assert all(e["kind"] != "reply_refused" for e in recorded(h))
+
+
+@scenario
+async def test_the_rest_of_a_streamed_edit_cannot_release_a_hold_it_never_saw(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.until(lambda: h.desktop.applied(), "submit")
+    h.desktop.show(running=True, active="a", pending=("b",), results=("x done",), batch_size=2)
+    await h.model_called(2)
+    edit = {"kind": "edit", "plan": GOAL, "set": [ACTION_C], "remove": ["b"]}
+    await h.model.on_texts[1](json.dumps(edit)[:-16])
+    assert h.desktop.streamed() == [("append_actions", ["c"])]
+    h.desktop.show(False, held="a", pending=("b", "c"), results=("a failed",))
+    await asyncio.sleep(0.05)
+    h.model.release(json.dumps(edit))
+    await h.until(lambda: any(e["kind"] == "reply_refused" for e in recorded(h)), "refusal")
+
+    refused = next(e for e in recorded(h) if e["kind"] == "reply_refused")
+    assert "held at a" in refused["note"]
+    assert h.desktop.edits == [Edit(kind="edit", set=[reply_of("edit_c").set_[0]])]
+
+
+@scenario
+async def test_a_lookahead_step_with_coordinates_is_refused_before_it_plays(h):
+    await play_last_of_two(h)
+    click = {
+        "id": "c",
+        "plan_item_id": "goal",
+        "tool": "click",
+        "x": 10,
+        "y": 20,
+        "button": "left",
+        "count": 1,
+    }
+    edit = {"kind": "edit", "plan": GOAL, "set": [click], "remove": []}
+    await h.model.on_texts[1](json.dumps(edit)[:-16])
+    h.model.release(json.dumps(edit))
+    await h.until(lambda: any(e["kind"] == "reply_refused" for e in recorded(h)), "refusal")
+
+    assert h.desktop.edits == []
+    refused = next(e for e in recorded(h) if e["kind"] == "reply_refused")
+    assert "cannot use coordinates" in refused["note"]
 
 
 async def lookahead_edit_after_a_complete_batch(h):

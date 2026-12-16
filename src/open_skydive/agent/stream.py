@@ -17,19 +17,37 @@ LOOKAHEAD_RULES = (
     "The screenshot is from before those actions, so use only pointer, type, press_key and wait, "
     "never coordinates. Reply continue if the steps depend on what those actions will show."
 )
+COORDINATE_TOOLS = frozenset({"click", "drag", "move", "scroll"})
+LOOKAHEAD_COORDINATES = (
+    "Nothing after the batch was sent. A lookahead step cannot use coordinates, "
+    "because the screen changes before it plays: {}"
+)
 
 
-def streamable(call: Call, reply: Submit | Edit, sent: set[str]) -> list[DesktopAction]:
+def streamable(reply: Submit | Edit, sent: set[str]) -> list[DesktopAction]:
     if isinstance(reply, Submit):
         return reply.actions
-    additions = leading_additions(reply, sent - call.taken.keys())
-    call.declined = len(additions) < len(reply.set_)
-    return additions
+    return leading_additions(reply, sent)
+
+
+def stream_stopped(call: Call, reply: Submit | Edit, fresh: list[DesktopAction]) -> bool:
+    return isinstance(reply, Edit) and len(call.taken) + len(fresh) < len(reply.set_)
+
+
+def uses_coordinates(action: DesktopAction) -> bool:
+    inner = action.action if action.tool == "confirm" else action
+    return inner.tool in COORDINATE_TOOLS
+
+
+def require_no_coordinates(call: Call, actions: list[DesktopAction]) -> None:
+    placed = [action.id for action in actions if uses_coordinates(action)]
+    if call.lookahead and placed:
+        raise ActionRefused(LOOKAHEAD_COORDINATES.format(", ".join(placed)))
 
 
 def fresh_actions(call: Call, reply: Submit | Edit, sent: set[str]) -> list[DesktopAction]:
     taken = len(call.taken)
-    actions = streamable(call, reply, sent)
+    actions = streamable(reply, sent - call.taken.keys())
     if taken and isinstance(reply, Submit) and reply.plan != list(call.base.items.values()):
         raise ActionRefused("The plan changed after streaming began.")
     if list(call.taken.values()) != actions[:taken]:
@@ -40,6 +58,7 @@ def fresh_actions(call: Call, reply: Submit | Edit, sent: set[str]) -> list[Desk
     used = sent.intersection(action_ids(fresh))
     if used:
         raise ActionRefused(f"These ids were used before: {', '.join(used)}")
+    require_no_coordinates(call, fresh)
     return fresh
 
 

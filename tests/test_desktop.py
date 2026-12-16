@@ -438,6 +438,17 @@ def test_appended_steps_are_refused_while_the_batch_is_held(rig):
     assert rig.settle().last.held == "a"
 
 
+def test_an_edit_that_keeps_the_hold_is_refused_on_a_held_batch(rig):
+    rig.thin.ends_with = PointerHow.IMPOSSIBLE
+    submit(rig, pointer("a", "Click the title field"), typing("b", "Draft"))
+    held = rig.settle().last
+
+    with pytest.raises(ActionRefused, match="held at a"):
+        rig.desktop.apply_check(edit([], ["b"]), held, keep_hold=True)
+
+    assert rig.settle().last.pending == ("b",)
+
+
 def test_the_batch_size_counts_every_step_placed_in_the_batch(rig):
     rig.thin.block_play = True
     observation = submit(rig, pointer("a", "Click the title field"), typing("b", "AB"))

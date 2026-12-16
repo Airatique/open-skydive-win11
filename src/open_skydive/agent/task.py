@@ -7,10 +7,12 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 from dexter_client import StaleFrame, UserTookControl
 
+from open_skydive.agent import stream
 from open_skydive.agent.calls import (
     SUPERSEDED_NOTE,
     Call,
@@ -42,19 +44,7 @@ from open_skydive.agent.reply import (
     proposed_actions,
     streamed_reply,
 )
-from open_skydive.agent.stream import (
-    edit_rest,
-    fresh_actions,
-    lookahead_note,
-    lookahead_tail,
-    streamed_portion,
-)
-from open_skydive.desktop import (
-    HELD_DURING_REPLY,
-    ActionRefused,
-    ApprovalStale,
-    report_lines,
-)
+from open_skydive.desktop import HELD_DURING_REPLY, ActionRefused, ApprovalStale, report_lines
 from open_skydive.session_record import EventKind, call_fields
 
 if TYPE_CHECKING:
@@ -368,7 +358,7 @@ class Task:
     async def _check(self, observation: Observation) -> None:
         tail = ()
         if not any(call.taken for call in self._calls.values()):
-            tail = lookahead_tail(observation, self._lookahead_steps, self._looked_ahead)
+            tail = stream.lookahead_tail(observation, self._lookahead_steps, self._looked_ahead)
         if tail or self._needs_check(observation):
             await self._launch(observation, lookahead=tail)
 
@@ -413,7 +403,7 @@ class Task:
         if self._question is not None:
             state += f"\n{QUESTION_PAUSE_NOTE}"
         if lookahead:
-            state += f"\n{lookahead_note(lookahead)}"
+            state += f"\n{stream.lookahead_note(lookahead)}"
             self._looked_ahead = lookahead[-1]
         if conflicts:
             state += (
@@ -705,10 +695,11 @@ class Task:
             call.failure = str(exc)
 
     async def _forward(self, call: Call, reply: Submit | Edit) -> None:
-        fresh = fresh_actions(call, reply, self._plan.sent)
+        fresh = stream.fresh_actions(call, reply, self._plan.sent)
+        call.declined = stream.stream_stopped(call, reply, fresh)
         if not fresh:
             return
-        portion = streamed_portion(call, reply, fresh)
+        portion = stream.streamed_portion(call, reply, fresh)
         await self._call(self._send_streamed, fresh, call.observation, isinstance(portion, Submit))
         self._commit_plan(call, portion)
         call.base = self._plan.snapshot()
@@ -722,13 +713,15 @@ class Task:
                 self._supersede(stale)
 
     async def _finish_edit(self, call: Call, reply: Edit) -> Edit:
-        rest = edit_rest(call, reply)
+        rest = stream.edit_rest(call, reply)
         taken = list(call.taken.values())
         if not (rest.set_ or rest.remove):
             if taken and reply.plan is not None and reply.plan != list(self._plan.items.values()):
                 self._commit_plan(call, Continue(kind="continue", plan=reply.plan))
             return reply
-        applied = await self._call(self._apply_unless_stopped, rest, call.observation)
+        stream.require_no_coordinates(call, rest.set_)
+        apply = partial(self._apply_unless_stopped, keep_hold=True)
+        applied = await self._call(apply, rest, call.observation)
         if taken:
             self._commit_plan(call, applied)
         return applied.model_copy(update={"set_": [*taken, *applied.set_]})
@@ -779,13 +772,13 @@ class Task:
         return observation.state, observation.jpeg
 
     def _apply_unless_stopped(
-        self, reply: Submit | Edit, observation: Observation
+        self, reply: Submit | Edit, observation: Observation, *, keep_hold: bool = False
     ) -> Submit | Edit:
         with self._desktop_lock:
             if self._stopped.is_set():
                 raise _Stopped
             if isinstance(reply, Edit):
-                return self._desktop.apply_check(reply, observation)
+                return self._desktop.apply_check(reply, observation, keep_hold=keep_hold)
             self._desktop.apply(reply, observation)
             return reply
 
