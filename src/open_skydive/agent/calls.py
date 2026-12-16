@@ -103,6 +103,10 @@ def ended_batch_checks(calls: Iterable[Call]) -> list[Call]:
     ]
 
 
+def progress_checks(calls: Iterable[Call]) -> list[Call]:
+    return [c for c in calls if c.checking and c.gives_way_to_speech and not c.conflicts]
+
+
 def check_to_supersede(calls: Iterable[Call]) -> Call | None:
     candidates = [call for call in calls if call.gives_way_to_speech]
     return max(candidates, key=lambda call: (not call.conflicts, call.id), default=None)

@@ -23,6 +23,7 @@ from open_skydive.agent.calls import (
     check_to_supersede,
     ended_batch_checks,
     observation_fields,
+    progress_checks,
 )
 from open_skydive.agent.compression import Compression
 from open_skydive.agent.conversation import Instruction
@@ -359,6 +360,8 @@ class Task:
         tail = ()
         if not any(call.taken for call in self._calls.values()):
             tail = stream.lookahead_tail(observation, self._lookahead_steps, self._looked_ahead)
+        for check in progress_checks(self._calls.values()) if tail else ():
+            self._supersede(check)
         if tail or self._needs_check(observation):
             await self._launch(observation, lookahead=tail)
 
@@ -469,6 +472,7 @@ class Task:
 
     async def _complete(self, call: Call, observation: Observation) -> None:
         del self._calls[call.id]
+        self._refresh = True
         if call.superseded:
             return
         assert call.future is not None

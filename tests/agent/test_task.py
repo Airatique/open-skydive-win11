@@ -1335,14 +1335,17 @@ async def test_notes_of_a_concurrent_decision_reach_the_next_state(h):
 
 
 @scenario
-async def test_the_observe_wait_is_zero_with_pending_input_and_short_otherwise(h):
+async def test_the_observe_wait_is_zero_with_pending_input_or_a_finished_call_and_short_otherwise(
+    h,
+):
     h.desktop.show(running=True, pending=("x",))
     h.task.send(instruction("Write a title"), None)
     await h.reply(1, "continue")
-    await h.until(lambda: len(h.desktop.waits) >= 4, "observes")
+    await h.until(lambda: decided(h, 1) and len(h.desktop.waits) >= 6, "observes")
 
     assert h.desktop.waits[0] == 0.0
-    assert set(h.desktop.waits[1:]) == {OBSERVE_WAIT_MS / 1000}
+    assert h.desktop.waits[1:].count(0.0) == 1
+    assert set(h.desktop.waits[1:]) == {0.0, OBSERVE_WAIT_MS / 1000}
 
 
 @scenario
@@ -1845,6 +1848,40 @@ async def test_an_edit_written_for_the_current_hold_releases_it(h):
     await h.until(lambda: h.desktop.edits, "edit")
 
     assert all(e["kind"] != "reply_refused" for e in recorded(h))
+
+
+@scenario
+async def test_a_lookahead_takes_the_place_of_an_open_progress_check(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.until(lambda: h.desktop.applied(), "submit")
+    h.desktop.show(running=True, active="a", pending=("b",), results=("x done",), batch_size=2)
+    await h.model_called(2)
+    h.desktop.show(running=True, active="b", results=("a done",), batch_size=2)
+    await h.model_called(3)
+
+    assert "Lookahead" in h.conversation.states[2]
+    await h.until(lambda: h.model.cancelled == 1, "the progress check gives way")
+    decisions = {e["call_id"]: e["decision"] for e in recorded(h) if e["kind"] == "proposal"}
+    assert decisions[2] == "superseded"
+
+
+async def a_check_starts_once_a_slot_frees(h):
+    h.task.send(instruction("Write a title"), None)
+    await h.reply(1, "submit_ab")
+    await h.until(lambda: h.desktop.applied(), "submit")
+    h.desktop.show(running=True, pending=("b",), results=("a done",))
+    await h.model_called(2)
+    h.desktop.show(False, results=("b done",))
+    await asyncio.sleep(0.05)
+    assert len(h.model.requests) == 2
+    h.model.release(text_of("continue"))
+    await h.model_called(3)
+
+    assert "b done" in h.conversation.states[2]
+
+
+test_a_check_starts_once_a_slot_frees = scenario(a_check_starts_once_a_slot_frees, max_calls=1)
 
 
 async def lookahead_edit_after_a_complete_batch(h):
