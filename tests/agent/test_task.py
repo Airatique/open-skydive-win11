@@ -1786,6 +1786,20 @@ async def test_a_lookahead_step_with_coordinates_is_refused_before_it_plays(h):
     assert "cannot use coordinates" in refused["note"]
 
 
+@scenario
+async def test_a_lookahead_submit_with_coordinates_is_refused(h):
+    await play_last_of_two(h)
+    h.desktop.show(False, results=("b done",))
+    click = {"id": "c", "plan_item_id": "goal", "tool": "click", "x": 1, "y": 2}
+    submit = {"kind": "submit", "plan": GOAL, "actions": [dict(click, button="left", count=1)]}
+    h.model.release(json.dumps(submit))
+    await h.until(lambda: any(e["kind"] == "reply_refused" for e in recorded(h)), "refusal")
+
+    assert len(h.desktop.applied()) == 1
+    refused = next(e for e in recorded(h) if e["kind"] == "reply_refused")
+    assert "cannot use coordinates" in refused["note"]
+
+
 async def lookahead_edit_after_a_complete_batch(h):
     await play_last_of_two(h)
     h.desktop.show(False, results=("b done",))

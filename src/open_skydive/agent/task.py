@@ -729,6 +729,7 @@ class Task:
     async def _execute(
         self, call: Call, reply: Submit | Edit, current: Observation
     ) -> Submit | Edit:
+        stream.require_no_coordinates(call, proposed_actions(reply))
         if call.taken:
             await self._forward(call, reply)
             if isinstance(reply, Edit):
