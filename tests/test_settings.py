@@ -1,3 +1,4 @@
+# Modified for Windows 11 speech and recording defaults.
 import subprocess
 import sys
 from pathlib import Path
@@ -5,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from open_skydive.settings import Settings, SettingsError, Timings
+from open_skydive.settings import VOSK_MODEL, WINDOWS, Settings, SettingsError, Timings
 
 REQUIRED_ENV_NAMES = ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
 OPTIONAL_ENV_NAMES = (
@@ -31,8 +32,9 @@ OPTIONAL_ENV_NAMES = (
     "OBSERVE_WAIT_MS",
     "SESSIONS_DIR",
     "SESSION_IDLE_S",
+    "RECORD_SESSIONS",
 )
-ENV_EXAMPLE = Path(__file__).parents[1] / ".env.example"
+ENV_EXAMPLE = Path(__file__).parents[1] / (".env.windows.example" if WINDOWS else ".env.example")
 TIMING_ENV = {
     "SNAPSHOT_INTERVAL_MS": "300",
     "PAUSE_SNAPSHOT_MS": "90",
@@ -81,7 +83,8 @@ def test_load_reads_every_field(valid_env: pytest.MonkeyPatch):
     assert settings.dexter_idle_replays == 3
     assert settings.dexter_api_key is not None
     assert settings.dexter_api_key.get_secret_value() == "dexter-key"
-    assert settings.speech_backend == "parakeet"
+    assert settings.speech_backend == ("vosk" if WINDOWS else "parakeet")
+    assert settings.record_sessions is not WINDOWS
     assert settings.speech_model == "mlx-community/parakeet-tdt-0.6b-v2"
     assert settings.listen_shortcut == "alt_r"
 
@@ -366,7 +369,7 @@ def test_the_speech_backend_is_read(valid_env: pytest.MonkeyPatch):
 
 
 def test_an_unknown_speech_backend_is_rejected(valid_env: pytest.MonkeyPatch):
-    valid_env.setenv("SPEECH_BACKEND", "vosk")
+    valid_env.setenv("SPEECH_BACKEND", "unknown")
 
     with pytest.raises(SettingsError, match="speech_backend"):
         Settings.load()
@@ -375,7 +378,8 @@ def test_an_unknown_speech_backend_is_rejected(valid_env: pytest.MonkeyPatch):
 def test_an_unset_speech_model_uses_the_default(valid_env: pytest.MonkeyPatch):
     valid_env.delenv("SPEECH_MODEL")
 
-    assert Settings.load().speech_model == "mlx-community/parakeet-tdt-0.6b-v2"
+    default = VOSK_MODEL if WINDOWS else "mlx-community/parakeet-tdt-0.6b-v2"
+    assert Settings.load().speech_model == default
 
 
 def test_pointer_timeout_is_configurable_and_positive(valid_env):

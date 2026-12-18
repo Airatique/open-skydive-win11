@@ -1,3 +1,4 @@
+# Modified for the Windows 11 fork to test mocked Whisper without Apple MLX.
 import sys
 from importlib import import_module
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from open_skydive.voice.transcription import TranscriptionError, Word
 
 MODULE = "open_skydive.voice.backends.whisper"
 MODEL = "mlx-community/whisper-large-v3-turbo"
+pytestmark = pytest.mark.usefixtures("mlx_for_fake_models")
 
 
 def segments(*words):

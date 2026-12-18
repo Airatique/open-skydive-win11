@@ -1,5 +1,6 @@
+# Modified for the Windows 11 launcher and tray menu.
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 ICON_POINTS = 22
@@ -37,9 +38,10 @@ class Tray(QObject):
     settings_requested = Signal()
     quit_requested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, *, windows: bool = False) -> None:
         super().__init__()
-        self._icon = QSystemTrayIcon(draw_template_icon(), self)
+        icon = QGuiApplication.windowIcon() if windows else QIcon()
+        self._icon = QSystemTrayIcon(draw_template_icon() if icon.isNull() else icon, self)
         self._icon.setToolTip("OpenSkydive")
         self._menu = QMenu()
         self._listening = self._add_checkable("Listening")
@@ -50,6 +52,13 @@ class Tray(QObject):
         self._settings = self._menu.addAction("Open settings file")
         self._menu.addSeparator()
         self._quit = self._menu.addAction("Quit")
+        if windows:
+            self._listening.setText("Микрофон")
+            self._batch_steps.setText("Показывать шаги")
+            self._speech.setText("Показывать команды")
+            self._new_conversation.setText("Новый диалог")
+            self._settings.setText("Текущие настройки")
+            self._quit.setText("Выход")
         self._listening.triggered.connect(self.toggle_requested)
         self._batch_steps.triggered.connect(self.show_batch_steps_requested)
         self._speech.triggered.connect(self.show_speech_requested)

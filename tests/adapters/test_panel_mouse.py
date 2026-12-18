@@ -1,10 +1,11 @@
+# Windows 11 port: exercise the platform-neutral Qt tests on Windows too.
 import os
+import sys
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import Quartz
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtQuick import QQuickWindow
 
@@ -23,6 +24,11 @@ from open_skydive.adapters.panel_mouse import (
     read_panel_shape,
 )
 from open_skydive.panel.panel import Panel
+
+if sys.platform == "darwin":
+    import Quartz
+
+quartz_only = pytest.mark.skipif(sys.platform != "darwin", reason="Requires macOS Quartz")
 
 OWN_PID = 4242
 PANEL = PanelShape(QRectF(100, 0, 600, 120), (QRectF(380, 16, 40, 40),))
@@ -169,6 +175,7 @@ def mouse_event(event_type, at, button, source_pid, click_state=1):
     return event
 
 
+@quartz_only
 def test_a_quartz_event_is_read_with_its_source_button_clicks_and_modifiers():
     event = mouse_event(
         Quartz.kCGEventRightMouseDown, BUTTON, Quartz.kCGMouseButtonRight, OWN_PID, 2
@@ -188,6 +195,7 @@ def test_a_quartz_event_is_read_with_its_source_button_clicks_and_modifiers():
     assert not read_mouse_input(Quartz.kCGEventRightMouseDown, event, OWN_PID + 1).from_this_app
 
 
+@quartz_only
 def test_the_tap_drops_a_taken_event_and_hands_it_to_the_panel():
     board = ShapeBoard()
     board.publish(PANEL)
@@ -203,6 +211,7 @@ def test_the_tap_drops_a_taken_event_and_hands_it_to_the_panel():
     assert [route for _, route in delivered] == [Route.TAKE]
 
 
+@quartz_only
 def test_a_tap_that_breaks_on_an_event_passes_it_and_reports_once():
     board = ShapeBoard()
     failures = []

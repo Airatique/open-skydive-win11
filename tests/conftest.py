@@ -1,8 +1,13 @@
+# Modified for the platform-specific Windows 11 test suite.
+import sys
 import time
 
 import pytest
 
 from open_skydive.session_record import SessionRecord, TaskRecord
+
+if sys.platform == "win32":
+    collect_ignore = ["adapters/test_mac.py", "test_bundle.py", "test_signing.py"]
 
 
 @pytest.fixture

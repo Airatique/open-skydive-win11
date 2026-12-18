@@ -1,3 +1,4 @@
+# Modified for the Windows 11 fork (platform adapters and local speech).
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -5,7 +6,7 @@ build-backend = "hatchling.build"
 [project]
 name = "open-skydive"
 version = "0.1.0"
-description = "Mac computer use by voice: local Parakeet hears the task, an agent loop plans and takes steers, and Dexter-1 moves the mouse"
+description = "OpenSkydive with local speech and desktop control for Windows 11 and macOS"
 requires-python = ">=3.13,<3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -13,6 +14,7 @@ dependencies = [
     "dexter-interfaces",
     "dexter-client",
     "dexter-adapter-mac; sys_platform == 'darwin'",
+    "dexter-adapter-windows; sys_platform == 'win32'",
     "click>=8.1,<9",
     "httpx>=0.27,<1",
     "numpy>=2.0,<3",
@@ -23,15 +25,19 @@ dependencies = [
     "webrtcvad-wheels>=2.0.14,<3",
     "pynput>=1.7,<2; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=12.0,<13; sys_platform == 'darwin'",
-    "parakeet-mlx>=0.8.1",
+    "parakeet-mlx>=0.8.1; sys_platform == 'darwin'",
+    "vosk==0.3.45; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 gigaam = ["gigaam[torch]==1.0.0"]
-whisper = ["mlx-whisper>=0.4.3"]
+whisper = ["mlx-whisper>=0.4.3; sys_platform == 'darwin'"]
 
 [project.scripts]
 open-skydive = "open_skydive.app:main"
+
+[project.gui-scripts]
+open-skydive-windows = "open_skydive.windows_main:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/open_skydive"]
@@ -41,6 +47,7 @@ gigaam = { git = "https://github.com/salute-developers/GigaAM.git", rev = "323ca
 dexter-interfaces = { path = "dexter/src/interfaces", editable = true }
 dexter-client = { path = "dexter/src/client", editable = true }
 dexter-adapter-mac = { path = "dexter/src/adapters/mac", editable = true }
+dexter-adapter-windows = { path = "dexter/src/adapters/windows", editable = true }
 
 [tool.ruff]
 target-version = "py313"
@@ -97,6 +104,12 @@ addopts = "--import-mode=importlib"
 timeout = 300
 
 [dependency-groups]
+windows = [
+    "pyinstaller>=6.16,<7",
+    "pytest>=9.0.2,<9.2",
+    "pytest-qt>=4.5,<5",
+    "pytest-timeout>=2.4.0",
+]
 dev = [
     "black==26.5.1",
     "import-linter",

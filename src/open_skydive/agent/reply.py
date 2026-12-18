@@ -1,7 +1,10 @@
+# Modified for Windows 11 to render desktop guidance for the active host.
 import json
 import re
+import sys
 from collections.abc import Iterator, Sequence
 from importlib import resources
+from string import Template
 from typing import Annotated, Any, Literal, Self
 
 from dexter_client import MAX_WAIT_S
@@ -263,8 +266,22 @@ def reply_schema() -> dict:
     return REPLY_ADAPTER.json_schema(by_alias=True)
 
 
-def load_prompt() -> str:
-    return resources.files("open_skydive.agent").joinpath("prompt.md").read_text("utf-8")
+def load_prompt(platform: str = sys.platform) -> str:
+    source = resources.files("open_skydive.agent").joinpath("prompt.md").read_text("utf-8")
+    windows = platform == "win32"
+    prompt = re.sub(r"\A<!--.*?-->\s*", "", source)
+    return Template(prompt).substitute(
+        desktop="Windows 11" if windows else "Mac",
+        edit_key="ctrl" if windows else "cmd",
+        system_key="win" if windows else "cmd",
+        shortcut_hint=(
+            'Use `["win"]` for Start and `["win", "e"]` for File Explorer.'
+            if windows
+            else 'Use `["cmd", "space"]` for Spotlight.'
+        ),
+        focus_hint="the active title bar and focused control" if windows else "the menu bar name",
+        launcher="taskbar" if windows else "Dock",
+    )
 
 
 def unwrap_code_fence(text: str) -> str:

@@ -1,5 +1,7 @@
+# Modified for the Windows 11 fork to explain microphone privacy controls.
 import itertools
 import math
+import sys
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -38,6 +40,11 @@ MICROPHONE_PERMISSION = "Microphone"
 MICROPHONE_MISSING = "No microphone was found. Connect one and start listening again."
 MICROPHONE_LOST = "The microphone stopped. Check that it is connected, then start listening again."
 MICROPHONE_UNREADABLE = "The microphone uses an audio format this app cannot read: {reason}"
+if sys.platform == "win32":
+    MICROPHONE_DENIED = (
+        "In Settings → Privacy & security → Microphone, allow desktop apps to access the microphone."
+    )
+    MICROPHONE_LOST = f"Check the microphone connection. {MICROPHONE_DENIED}"
 
 
 class PcmConverter:

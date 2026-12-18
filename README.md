@@ -1,4 +1,25 @@
-# OpenSkydive
+# OpenSkydive for Windows 11 x64
+
+**[Инструкция для Windows на русском](WINDOWS.md)** · [Original project](https://github.com/Steelman-Labs/open-skydive)
+
+This independent Windows fork adds a native Dexter Windows adapter, a Qt launcher with a local Russian Vosk microphone test, and a portable build. It preserves the upstream planner and supports keyboard input, click-through overlays, and double Escape to stop. Use the **windows-11** branch and clone with `--recurse-submodules`. The Windows build instructions and limitations are in [WINDOWS.md](WINDOWS.md).
+
+Speech recognition is local. In agent mode a user-selected, vision-capable Responses API receives screenshots and instructions, and can operate your desktop. Supervise the model. The microphone check runs without a planner or any desktop actions.
+
+<img src="preview.png" width="460" alt="Windows 11 launcher with local Russian microphone test and Responses API configuration">
+
+### Запуск из исходников
+
+```powershell
+git clone --branch windows-11 --recurse-submodules https://github.com/Airatique/open-skydive-win11.git
+Set-Location open-skydive-win11
+```
+
+[Установка зависимостей, загрузка модели с проверкой SHA-256 и сборка EXE](WINDOWS.md#сборка-из-кода). Обычный ZIP исходников с GitHub не содержит вложенный репозиторий Dexter. Если проект уже клонирован через Git, выполните `git submodule update --init dexter`.
+
+## Upstream macOS README
+
+The original macOS instructions below are retained for reference. This file was modified for the Windows 11 fork.
 
 Voice control for your Mac, no $200 subscription required.
 

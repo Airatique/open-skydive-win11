@@ -1,3 +1,4 @@
+# Modified for Windows 11 to validate native keys and limit window titles to the display.
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +14,6 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
-from dexter_adapter_mac.desktop import resolve_key
 from dexter_client import (
     DEFAULT_TAKEOVER_S as TAKEOVER_S,
 )
@@ -57,12 +57,14 @@ from vla_client.screen import WindowInfo
 from vla_client.session import EndRule, LinkLoss, Phase, PointerEnd, PointerHow, SessionState
 from vla_protocol import Rect
 
+from open_skydive.adapters.keys import known_keys
 from open_skydive.agent.reply import DesktopAction, Edit
 from open_skydive.pointer import (
     Attempt,
     PointerAdapter,
     PointerResult,
     intersection,
+    shared_area,
     window_rect,
 )
 
@@ -745,7 +747,7 @@ class Desktop:
             pointer_problem=pointer_problem(report.state),
             confirming=self.confirm_request(session, report),
             steps=self.steps_of(report, held),
-            windows=session.windows(),
+            windows=tuple(w for w in session.windows() if shared_area(w.rect, display) is not None),
             batch_size=0 if self.batch is None else len(self.batch.ids),
         )
         if observation.results or observation.refusals or not observation.running:
@@ -983,12 +985,6 @@ ACTIONS = {
         id=r.id,
     ),
 }
-
-
-def known_keys(keys: list[str]) -> list[str]:
-    for key in keys:
-        resolve_key(key)
-    return keys
 
 
 def convert_action(reply: DesktopAction, frame: Frame, display: Rect, desktop: Desktop) -> Action:

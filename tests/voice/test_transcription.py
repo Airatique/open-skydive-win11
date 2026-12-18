@@ -1,14 +1,17 @@
+# Modified for the Windows 11 fork to isolate Mac dependencies in the fake-model fixture.
 import queue
+import sys
 import threading
 from collections import deque
 from dataclasses import dataclass
+from importlib import import_module
+from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 
-from open_skydive.voice.backends import parakeet
 from open_skydive.voice.microphone import SAMPLE_RATE
 from open_skydive.voice.transcription import (
     Transcriber,
@@ -458,12 +461,21 @@ class FakeModel:
         self.gate.set()
 
 
-@pytest.fixture(autouse=True)
-def fake_model(monkeypatch):
+@pytest.fixture
+def parakeet(monkeypatch, mlx_for_fake_models):
+    if sys.platform == "win32":
+        package = SimpleNamespace(BaseParakeet=FakeModel, from_pretrained=FakeModel)
+        alignment = SimpleNamespace(AlignedToken=FakeToken)
+        monkeypatch.setitem(sys.modules, "parakeet_mlx", package)
+        monkeypatch.setitem(sys.modules, "parakeet_mlx.alignment", alignment)
+        monkeypatch.setitem(sys.modules, "parakeet_mlx.audio", SimpleNamespace(get_logmel=None))
+    backend = import_module("open_skydive.voice.backends.parakeet")
     FakeModel.instances = []
-    monkeypatch.setattr(parakeet, "from_pretrained", FakeModel)
-    monkeypatch.setattr(parakeet, "get_logmel", lambda audio, config: np.array(audio))
-    return FakeModel
+    monkeypatch.setattr(backend, "from_pretrained", FakeModel)
+    monkeypatch.setattr(backend, "get_logmel", lambda audio, config: np.array(audio))
+    yield backend
+    if sys.platform == "win32":
+        sys.modules.pop(backend.__name__, None)
 
 
 class Collector:
@@ -484,7 +496,7 @@ class Collector:
 
 
 @pytest.fixture
-def transcriber():
+def transcriber(parakeet):
     created = []
 
     def make():
@@ -504,7 +516,7 @@ def test_the_model_loads_on_the_worker_thread_that_decodes(transcriber):
     assert model.thread is instance._worker
 
 
-def test_a_model_that_fails_to_load_fails_the_constructor(monkeypatch):
+def test_a_model_that_fails_to_load_fails_the_constructor(monkeypatch, parakeet):
     def broken(model_id):
         raise OSError(f"no such model {model_id}")
 

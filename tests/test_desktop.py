@@ -1,3 +1,4 @@
+# Modified for the Windows 11 fork to test host shortcuts and primary monitor bounds.
 import asyncio
 import dataclasses
 import importlib.util
@@ -9,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import dexter_client.session as session_module
 import pytest
@@ -76,6 +78,11 @@ from open_skydive.desktop import (
     tool_of,
 )
 from open_skydive.settings import Timings
+
+if sys.platform == "win32":
+    from dexter_adapter_windows.desktop import Layout, Monitor
+    from dexter_adapter_windows.keyboard import Keyboard
+    from dexter_adapter_windows.win32 import KEYEVENTF_UNICODE
 
 FAKES = Path(__file__).resolve().parents[1] / "dexter" / "tests" / "client"
 ADDRESS = ServerAddress("ws://127.0.0.1:8765/ws", None)
@@ -473,12 +480,13 @@ def test_a_stream_tail_is_refused_after_the_batch_was_stopped(rig):
 def test_every_action_kind_reaches_the_desktop_in_screen_points(rig, monkeypatch):
     monkeypatch.setattr(rig.thin, "frame", lambda view: jpeg_filled(SCREEN, "white"))
     rig.thin.ends_with = PointerHow.COMPLETE
+    edit_key = "ctrl" if sys.platform == "win32" else "cmd"
     actions = [
         click("a", 500, 400, "right", 2),
         move("b", 10, 20),
         scroll("c", 30, 40, -3),
         drag("d", 1, 2, 3, 4),
-        keys("e", ["cmd", "a"]),
+        keys("e", [edit_key, "a"]),
         wait("f", 0.01),
         typing("g", "x"),
     ]
@@ -493,8 +501,65 @@ def test_every_action_kind_reaches_the_desktop_in_screen_points(rig, monkeypatch
     assert ("move", at(10, 20)) in events
     assert f"scroll:-3 at ({at(30, 40).x}, {at(30, 40).y})" in rig.thin.calls
     assert ("down", "left", 1) in events
-    assert "keys:cmd+a" in rig.thin.calls
+    assert f"keys:{edit_key}+a" in rig.thin.calls
     assert rig.typed() == ["x"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows key translation")
+def test_windows_logo_key_is_distinct_from_control_and_text_stays_unicode(rig):
+    events = []
+    controller = Mock()
+    keyboard = Keyboard(controller=controller, send=events.extend)
+    rig.screen.press_keys = keyboard.press_keys
+    rig.screen.type_text = keyboard.type_text
+    phrase = "Кириллица: Ёжик, нефть, пласт, скважина"
+    logo = keys("a", ["win", "e"])
+
+    submit(rig, logo, keys("b", ["ctrl", "l"]), typing("c", phrase))
+    rig.settle()
+
+    assert logo.keys == ["win", "e"]
+    assert "keys:cmd+e" in rig.thin.calls
+    assert "keys:ctrl+l" in rig.thin.calls
+    assert [controller.press.call_args_list[i].args[0].value.vk for i in (0, 2)] == [0x5B, 0x11]
+    assert controller.release.call_count == controller.press.call_count == 4
+    assert keyboard.held == []
+    down = [event.union.ki for event in events if event.union.ki.dwFlags == KEYEVENTF_UNICODE]
+    assert "".join(chr(event.wScan) for event in down) == phrase
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DPI mapping")
+def test_4k_primary_display_with_150_percent_scaling_maps_the_frame_center_once(rig):
+    monitor = Monitor(1, Rect(0, 0, 3840, 2160), 1.5, True)
+    layout = Layout((monitor,))
+    rig.screen.display_rects = lambda: layout.displays
+
+    frame = rig.desktop.observe(WAIT_S).frame
+    center = frame.point(frame.width // 2, frame.height // 2)
+
+    assert center == ScreenPoint(1280, 720)
+    assert layout.to_physical(center) == (1920, 1080)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows key translation")
+def test_windows_rejects_an_ambiguous_mac_shortcut_before_any_input(rig):
+    with pytest.raises(ActionRefused, match="Windows shortcuts"):
+        submit(rig, typing("a", "AB"), keys("b", ["cmd", "a"]))
+    assert rig.screen.events == []
+
+
+def test_window_titles_from_other_displays_are_excluded(rig):
+    display = rig.screen.display_rects()[0]
+    rig.screen.windows = (
+        WindowInfo(1, "Editor", "Visible", Rect(-20, 20, 200, 200)),
+        WindowInfo(2, "Mail", "Private", Rect(display.w, 20, 200, 200)),
+    )
+
+    seen = rig.desktop.observe(WAIT_S)
+
+    assert "Visible" in seen.state
+    assert "Private" not in seen.state
+    assert [w.id for w in seen.windows] == [1]
 
 
 def test_a_coordinate_outside_the_frame_raises_before_anything_is_sent(rig):

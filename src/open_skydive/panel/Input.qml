@@ -1,3 +1,4 @@
+// Modified for the Windows fork: always render untrusted text literally.
 import QtQuick
 import QtQuick.Shapes
 
@@ -404,7 +405,7 @@ Window {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "Stop"
+                    text: Qt.platform.os === "windows" ? "Стоп" : "Stop"
                     color: root.primaryText
                     font.pixelSize: 13
                     font.weight: Font.Medium
@@ -440,6 +441,7 @@ Window {
                 objectName: "pillText"
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, root.lineWidth - 2 * root.pillPadding)
+                textFormat: Text.PlainText
                 text: root.task
                 color: root.secondaryText
                 font.pixelSize: 13
@@ -459,6 +461,7 @@ Window {
                 objectName: "questionText"
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, root.lineWidth - 2 * root.pillPadding)
+                textFormat: Text.PlainText
                 text: root.questionText
                 color: root.primaryText
                 font.pixelSize: 14
@@ -490,6 +493,7 @@ Window {
                         id: label
                         anchors.centerIn: parent
                         width: Math.min(implicitWidth, root.lineWidth - 2 * root.pillPadding)
+                        textFormat: Text.PlainText
                         text: modelData
                         color: root.primaryText
                         font.pixelSize: 13
@@ -516,7 +520,9 @@ Window {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 x: 16
-                text: root.questionText !== "" ? "Type an answer" : root.running ? "Type a steer" : "Type a task"
+                text: Qt.platform.os === "windows"
+                    ? (root.questionText !== "" ? "Введите ответ" : root.running ? "Уточните команду" : "Введите команду")
+                    : (root.questionText !== "" ? "Type an answer" : root.running ? "Type a steer" : "Type a task")
                 color: root.placeholderText
                 font.pixelSize: 14
                 visible: field.text === ""
@@ -554,7 +560,7 @@ Window {
             Text {
                 id: quitLabel
                 anchors.centerIn: parent
-                text: "Quit Open Skydive"
+                text: Qt.platform.os === "windows" ? "Выйти из OpenSkydive" : "Quit Open Skydive"
                 color: root.primaryText
                 font.pixelSize: 12
             }

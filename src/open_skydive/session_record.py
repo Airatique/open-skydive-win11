@@ -1,3 +1,4 @@
+# Modified for Windows 11 diskless sessions and UTF-8 logs.
 import dataclasses
 import hashlib
 import json
@@ -87,7 +88,7 @@ def new_session_name() -> str:
 
 def write_json_atomically(path: Path, value: dict) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, default=encode_value))
+    temporary.write_text(json.dumps(value, indent=2, default=encode_value), encoding="utf-8")
     os.replace(temporary, path)
 
 
@@ -105,7 +106,7 @@ class SessionRecord:
 
     def event(self, kind: EventKind, **fields: Any) -> None:
         line = json.dumps({"t": self._clock(), "kind": kind, **fields}, default=encode_value)
-        with self._lock, (self.folder / EVENTS_FILE).open("a") as events:
+        with self._lock, (self.folder / EVENTS_FILE).open("a", encoding="utf-8") as events:
             events.write(line + "\n")
 
     def add_usage(self, purpose: str, usage: Usage) -> None:
@@ -142,12 +143,32 @@ class SessionRecord:
             write_json_atomically(self.folder / SUMMARY_FILE, self._summary)
 
 
+class PrivateSession:
+    """Discard all recording calls, including messages, audio, images and usage."""
+
+    def event(self, kind: EventKind, **fields: Any) -> None:
+        pass
+
+    def add_usage(self, purpose: str, usage: Usage) -> None:
+        pass
+
+    def image(self, jpeg: bytes) -> str:
+        return ""
+
+    def audio(self, utterance_id: int, pcm: bytes, sound_format: SoundFormat) -> str:
+        return ""
+
+    def close(self) -> None:
+        pass
+
+
+type Recording = SessionRecord | PrivateSession
 call_fields: ContextVar[dict] = ContextVar("call_fields")
 
 
 @dataclasses.dataclass(frozen=True)
 class TaskRecord:
-    session: SessionRecord
+    session: Recording
     task_id: str
 
     def event(self, kind: EventKind, **fields: Any) -> None:
@@ -163,7 +184,7 @@ class TaskRecord:
 class Sequences:
     def __init__(
         self,
-        sessions_dir: Path,
+        sessions_dir: Path | None,
         idle_s: float,
         summary: dict,
         clock: Callable[[], float] = time.time,
@@ -172,11 +193,11 @@ class Sequences:
         self._idle_s = idle_s
         self._summary = summary
         self._clock = clock
-        self._current: SessionRecord | None = None
+        self._current: Recording | None = None
         self._log_handler: logging.Handler | None = None
         self._last_activity = 0.0
 
-    def touch(self, *, busy: bool) -> SessionRecord:
+    def touch(self, *, busy: bool) -> Recording:
         now = self._clock()
         if self._current is not None and not busy and now - self._last_activity > self._idle_s:
             self.close()
@@ -192,9 +213,11 @@ class Sequences:
         self._detach_log()
         record.close()
 
-    def _open(self) -> SessionRecord:
+    def _open(self) -> Recording:
+        if self._sessions_dir is None:
+            return PrivateSession()
         record = SessionRecord(self._sessions_dir / new_session_name(), self._summary, self._clock)
-        handler = logging.FileHandler(record.folder / LOG_FILE)
+        handler = logging.FileHandler(record.folder / LOG_FILE, encoding="utf-8")
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         logging.getLogger().addHandler(handler)
         self._log_handler = handler

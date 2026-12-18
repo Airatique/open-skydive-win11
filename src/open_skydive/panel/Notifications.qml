@@ -1,3 +1,4 @@
+// Modified for the Windows fork: always render untrusted text literally.
 import QtQuick
 
 Window {
@@ -82,6 +83,7 @@ Window {
 
         Text {
             id: label
+            textFormat: Text.PlainText
             x: root.padding
             y: 9
             width: Math.min(implicitWidth, root.noticeWidth - 2 * root.padding)

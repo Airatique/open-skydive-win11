@@ -1,4 +1,6 @@
+# Windows 11 port: share Qt hit testing and event delivery without importing Quartz.
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -6,12 +8,14 @@ from enum import Enum, auto
 from functools import reduce
 from typing import Any
 
-import Quartz as _Quartz
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSizeF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QMouseEvent
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 
-Quartz: Any = _Quartz
+if sys.platform == "darwin":
+    import Quartz as _Quartz
+
+    Quartz: Any = _Quartz
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,8 @@ class Route(Enum):
 class PanelShape:
     window: QRectF | None
     clickable: tuple[QRectF, ...]
+    screen_origin: tuple[int, int] = (0, 0)
+    pixel_ratio: float = 1.0
 
     def covers(self, x: float, y: float) -> bool:
         return self.window is not None and self.window.contains(QPointF(x, y))
@@ -122,7 +128,13 @@ def read_panel_shape(window: QQuickWindow) -> PanelShape:
         item.mapRectToScene(item.boundingRect()).translated(origin)
         for item in find_clickable_items(window.contentItem())
     )
-    return PanelShape(QRectF(origin, QSizeF(window.size())), clickable)
+    screen = window.screen().geometry()
+    return PanelShape(
+        QRectF(origin, QSizeF(window.size())),
+        clickable,
+        (screen.x(), screen.y()),
+        window.devicePixelRatio(),
+    )
 
 
 def find_clickable_items(root: QQuickItem) -> list[QQuickItem]:
@@ -138,28 +150,29 @@ def find_clickable_items(root: QQuickItem) -> list[QQuickItem]:
     return found
 
 
-TAP_DISABLED_EVENTS = (
-    Quartz.kCGEventTapDisabledByTimeout,
-    Quartz.kCGEventTapDisabledByUserInput,
-)
-MOUSE_KINDS = {
-    Quartz.kCGEventMouseMoved: (MouseKind.MOVE, None),
-    Quartz.kCGEventLeftMouseDown: (MouseKind.PRESS, MouseButton.LEFT),
-    Quartz.kCGEventLeftMouseDragged: (MouseKind.DRAG, MouseButton.LEFT),
-    Quartz.kCGEventLeftMouseUp: (MouseKind.RELEASE, MouseButton.LEFT),
-    Quartz.kCGEventRightMouseDown: (MouseKind.PRESS, MouseButton.RIGHT),
-    Quartz.kCGEventRightMouseDragged: (MouseKind.DRAG, MouseButton.RIGHT),
-    Quartz.kCGEventRightMouseUp: (MouseKind.RELEASE, MouseButton.RIGHT),
-    Quartz.kCGEventOtherMouseDown: (MouseKind.PRESS, MouseButton.OTHER),
-    Quartz.kCGEventOtherMouseDragged: (MouseKind.DRAG, MouseButton.OTHER),
-    Quartz.kCGEventOtherMouseUp: (MouseKind.RELEASE, MouseButton.OTHER),
-}
-MODIFIER_FLAGS = (
-    (Quartz.kCGEventFlagMaskShift, Qt.KeyboardModifier.ShiftModifier),
-    (Quartz.kCGEventFlagMaskCommand, Qt.KeyboardModifier.ControlModifier),
-    (Quartz.kCGEventFlagMaskControl, Qt.KeyboardModifier.MetaModifier),
-    (Quartz.kCGEventFlagMaskAlternate, Qt.KeyboardModifier.AltModifier),
-)
+if sys.platform == "darwin":
+    TAP_DISABLED_EVENTS = (
+        Quartz.kCGEventTapDisabledByTimeout,
+        Quartz.kCGEventTapDisabledByUserInput,
+    )
+    MOUSE_KINDS = {
+        Quartz.kCGEventMouseMoved: (MouseKind.MOVE, None),
+        Quartz.kCGEventLeftMouseDown: (MouseKind.PRESS, MouseButton.LEFT),
+        Quartz.kCGEventLeftMouseDragged: (MouseKind.DRAG, MouseButton.LEFT),
+        Quartz.kCGEventLeftMouseUp: (MouseKind.RELEASE, MouseButton.LEFT),
+        Quartz.kCGEventRightMouseDown: (MouseKind.PRESS, MouseButton.RIGHT),
+        Quartz.kCGEventRightMouseDragged: (MouseKind.DRAG, MouseButton.RIGHT),
+        Quartz.kCGEventRightMouseUp: (MouseKind.RELEASE, MouseButton.RIGHT),
+        Quartz.kCGEventOtherMouseDown: (MouseKind.PRESS, MouseButton.OTHER),
+        Quartz.kCGEventOtherMouseDragged: (MouseKind.DRAG, MouseButton.OTHER),
+        Quartz.kCGEventOtherMouseUp: (MouseKind.RELEASE, MouseButton.OTHER),
+    }
+    MODIFIER_FLAGS = (
+        (Quartz.kCGEventFlagMaskShift, Qt.KeyboardModifier.ShiftModifier),
+        (Quartz.kCGEventFlagMaskCommand, Qt.KeyboardModifier.ControlModifier),
+        (Quartz.kCGEventFlagMaskControl, Qt.KeyboardModifier.MetaModifier),
+        (Quartz.kCGEventFlagMaskAlternate, Qt.KeyboardModifier.AltModifier),
+    )
 
 
 def read_mouse_input(event_type: int, event: Any, own_pid: int) -> MouseInput:

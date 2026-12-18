@@ -1,3 +1,4 @@
+# Modified for the Windows 11 fork to include local Vosk recognition.
 from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Literal
@@ -5,7 +6,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from open_skydive.voice.transcription import StartUtterance
 
-type SpeechBackend = Literal["parakeet", "gigaam", "whisper"]
+type SpeechBackend = Literal["parakeet", "gigaam", "whisper", "vosk"]
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class Backend:
 
 BACKENDS: dict[SpeechBackend, Backend] = {
     "parakeet": Backend("open_skydive.voice.backends.parakeet", None),
+    "vosk": Backend("open_skydive.voice.backends.vosk_local", None),
     "gigaam": Backend("open_skydive.voice.backends.gigaam", "gigaam"),
     "whisper": Backend("open_skydive.voice.backends.whisper", "whisper"),
 }

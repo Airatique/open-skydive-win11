@@ -1,3 +1,4 @@
+# Modified for the Windows 11 fork to share overlap checks with window filtering.
 import threading
 import time
 from dataclasses import dataclass
@@ -13,12 +14,19 @@ def contains(rect: Rect, point: ScreenPoint) -> bool:
 
 
 def intersection(first: Rect, second: Rect) -> Rect:
+    area = shared_area(first, second)
+    if area is None:
+        raise ValueError("the selected window and area do not overlap")
+    return area
+
+
+def shared_area(first: Rect, second: Rect) -> Rect | None:
     x = max(first.x, second.x)
     y = max(first.y, second.y)
     w = min(first.x + first.w, second.x + second.w) - x
     h = min(first.y + first.h, second.y + second.h) - y
     if w <= 0 or h <= 0:
-        raise ValueError("the selected window and area do not overlap")
+        return None
     return Rect(x, y, w, h)
 
 

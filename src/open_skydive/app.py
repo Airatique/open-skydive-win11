@@ -1,3 +1,4 @@
+# Modified for the Windows 11 port: platform selection, focus safety and GUI launch.
 import asyncio
 import logging
 import subprocess
@@ -11,16 +12,26 @@ from functools import partial
 from pathlib import Path
 
 import click
+from open_skydive.settings import Settings, SettingsError
 from dexter_client import PermissionMissing
 from PySide6.QtCore import Property, QCoreApplication, QObject, QSettings, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from open_skydive.adapters.mac import (
-    FocusError,
-    InputMonitoringMissing,
-    Mac,
-    name_process,
-)
+if sys.platform == "win32":
+    from open_skydive.adapters.windows import (
+        FocusError,
+        InputMonitoringMissing,
+        Windows as Platform,
+        name_process,
+    )
+else:
+    from open_skydive.adapters.mac import (
+        FocusError,
+        InputMonitoringMissing,
+        Mac as Platform,
+        name_process,
+    )
+
 from open_skydive.agent.conversation import Conversation, Instruction
 from open_skydive.agent.event import PointerNotices, TaskEvent
 from open_skydive.agent.model import Model
@@ -34,11 +45,10 @@ from open_skydive.panel.tray import Tray
 from open_skydive.session_record import (
     EventKind,
     Sequences,
-    SessionRecord,
+    Recording,
     SoundFormat,
     TaskRecord,
 )
-from open_skydive.settings import Settings, SettingsError
 from open_skydive.single_instance import AlreadyRunning, default_lock_path, hold_single_instance
 from open_skydive.voice.backends import BackendUnavailable, load_backend
 from open_skydive.voice.endpoint import Endpoint, new_instruction_id
@@ -87,6 +97,7 @@ class Run:
     told: list[str] = field(default_factory=list)
     confirming: bool = False
     choices: tuple[str, ...] = ()
+    question_text: str = ""
     instructed: bool = False
     released: bool = False
 
@@ -117,7 +128,7 @@ class App(QObject):
         self,
         settings: Settings,
         panel: Panel,
-        mac: Mac,
+        platform: Platform,
         microphone: Microphone,
         transcriber: Transcriber,
         make_task: Callable[[TaskRecord], Task],
@@ -131,7 +142,7 @@ class App(QObject):
         super().__init__()
         self._settings = settings
         self._panel = panel
-        self._mac = mac
+        self._platform = platform
         self._microphone = microphone
         self._transcriber = transcriber
         self._make_task = make_task
@@ -203,27 +214,34 @@ class App(QObject):
             f"Model {self._settings.openai_model} at {self._settings.openai_base_url}. "
             "Instructions and screenshots go to that endpoint. "
             "Early planning while you speak adds requests to it. "
-            "Audio stays on this Mac. " + dexter_line(self._settings.dexter_server_url)
+            "Audio stays on this computer. " + dexter_line(self._settings.dexter_server_url)
         )
-        self._mac.place(self._panel.input_window, self._panel.notices_window)
+        self._platform.place(self._panel.input_window, self._panel.notices_window)
         self._panel.show()
         self._tray.show()
         threading.Thread(target=self._run_dexter_check, name="dexter-check", daemon=True).start()
         try:
-            missing = self._mac.request_permissions() + self._microphone.request_permission()
+            missing = self._platform.request_permissions()
+            if sys.platform != "win32":
+                missing += self._microphone.request_permission()
             if missing:
                 raise PermissionsNeeded(missing)
-            self._mac.start(
+            self._platform.start(
                 self._settings.listen_shortcut,
                 self.toggle_listening,
                 self.stop,
                 self._panel.input_window,
-                self._panel.notify,
+                self._input_failed,
             )
         except STARTUP_ERRORS as error:
             self._startup_error = str(error)
             logger.error("startup stopped: %s", self._startup_error)
             self._panel.notify(self._startup_error)
+
+    def _input_failed(self, text: str) -> None:
+        if sys.platform == "win32":
+            self._startup_error = text
+        self._panel.notify(text)
 
     def _read_show_batch_steps(self) -> bool:
         return bool(self._preferences.value(SHOW_BATCH_STEPS_KEY, False, type=bool))
@@ -261,6 +279,13 @@ class App(QObject):
 
     @Slot()
     def _open_settings_file(self) -> None:
+        if sys.platform == "win32":
+            self._panel.notify(
+                f"{self._settings.openai_model} · {self._settings.openai_base_url}\n"
+                f"Микрофон — {self._settings.listen_shortcut}. Остановить — Esc дважды. "
+                "Чтобы изменить настройки, перезапустите приложение."
+            )
+            return
         path = Path(str(Settings.model_config["env_file"])).resolve()
         try:
             subprocess.run(["open", "-t", str(path)], check=True, capture_output=True, text=True)
@@ -308,6 +333,10 @@ class App(QObject):
     @Slot()
     def toggle_listening(self) -> None:
         self._require_open()
+        if self._startup_error is not None and not self._listening:
+            self._panel.notify(self._startup_error)
+            self._show_listening()
+            return
         logger.info("listening toggle requested, now %s", self._listening)
         if self._listening:
             self._mute()
@@ -374,7 +403,7 @@ class App(QObject):
         if self._listening:
             self._listening = False
             self._microphone.stop()
-        self._mac.close()
+        self._platform.close()
         self._transcriber.close()
         self._caption.close()
         self._tray.close()
@@ -402,7 +431,7 @@ class App(QObject):
         if self._closed:
             raise RuntimeError("The app has quit.")
 
-    def _touch_session(self) -> SessionRecord:
+    def _touch_session(self) -> Recording:
         return self._sequences.touch(busy=self._run is not None)
 
     def _open_run(self) -> Run:
@@ -490,7 +519,7 @@ class App(QObject):
             return
         logger.info("typed submit of %d characters", len(text))
         try:
-            self._mac.restore_focus()
+            self._platform.restore_focus()
             self.submit(text)
         except Exception as error:
             logger.exception("typed submit failed")
@@ -505,7 +534,12 @@ class App(QObject):
             self._submit_from_panel(run.choices[index])
             return
         logger.info("approval choice %d for %s", index, run.question_id)
-        self._mac.restore_focus()
+        try:
+            self._platform.restore_focus()
+        except FocusError as error:
+            self._panel.set_question(run.question_text, list(run.choices))
+            self._panel.notify(str(error))
+            return
         if not run.task.decide_confirm(run.question_id, CONFIRM_VERDICTS[index]):
             self._panel.notify("The answer was not sent: the task no longer takes input.")
 
@@ -539,6 +573,7 @@ class App(QObject):
         run.question_id = event.question_id
         run.confirming = event.confirm
         run.choices = event.choices
+        run.question_text = event.text
         self._panel.set_question(event.text, list(event.choices))
         self._set_run_state(run, WorkState.ASKING)
 
@@ -546,6 +581,7 @@ class App(QObject):
         run.question_id = None
         run.confirming = False
         run.choices = ()
+        run.question_text = ""
         self._panel.set_question("", [])
         self._set_run_state(run, WorkState.THINKING)
 
@@ -553,7 +589,7 @@ class App(QObject):
         self._set_run_state(run, state)
 
     def _show_say(self, run: Run, event: TaskEvent) -> None:
-        x, y = self._mac.cursor()
+        x, y = self._platform.cursor()
         self._caption.show(event.text, x, y)
 
     def _show_steps(self, run: Run, event: TaskEvent) -> None:
@@ -628,7 +664,7 @@ class App(QObject):
             run.task.hold_keyboard()
             return
         try:
-            self._mac.restore_focus()
+            self._platform.restore_focus()
         except (FocusError, RuntimeError) as error:
             logger.exception("focus was not restored after typing")
             self._panel.notify(
@@ -641,7 +677,7 @@ class App(QObject):
     @Slot(object)
     def _restore_focus_now(self, future: Future) -> None:
         try:
-            self._mac.restore_focus()
+            self._platform.restore_focus()
         except (FocusError, RuntimeError) as error:
             future.set_exception(error)
         else:
@@ -770,6 +806,11 @@ class App(QObject):
 
 
 def open_transcriber(settings: Settings) -> Transcriber:
+    if sys.platform == "win32" and settings.speech_backend in ("parakeet", "whisper"):
+        raise click.ClickException(
+            "MLX требует macOS. Для Windows укажите SPEECH_BACKEND=vosk "
+            "и SPEECH_MODEL=models/vosk-model-small-ru-0.22."
+        )
     try:
         return Transcriber(lambda: load_backend(settings.speech_backend, settings.speech_model))
     except (BackendUnavailable, TranscriptionError) as error:
@@ -794,7 +835,14 @@ def main() -> None:
 
     name_process(APP_NAME)
     qt = QApplication(sys.argv)
-    mac = Mac()
+    try:
+        sys.exit(run_app(settings, qt))
+    finally:
+        instance.close()
+
+
+def run_app(settings: Settings, qt: QApplication) -> int:
+    platform = Platform()
     address = settings.dexter_address
     prompt = load_prompt()
     schema = reply_schema()
@@ -803,7 +851,7 @@ def main() -> None:
         model = Model(settings, record)
         return Task(
             Desktop(
-                mac.adapter,
+                platform.adapter,
                 address,
                 settings.dexter_pointer_timeout_s,
                 settings.dexter_idle_timeout_s,
@@ -823,11 +871,11 @@ def main() -> None:
 
     transcriber = open_transcriber(settings)
     panel = Panel()
-    tray = Tray()
+    tray = Tray(windows=sys.platform == "win32")
     app = App(
         settings,
         panel,
-        mac,
+        platform,
         Microphone(settings.timings),
         transcriber,
         make_task,
@@ -837,12 +885,17 @@ def main() -> None:
         lambda: Conversation(
             prompt, schema, compact_tokens=settings.compact_tokens, keep_turns=settings.keep_turns
         ),
-        Sequences(settings.sessions_dir, settings.session_idle_s, settings.summary),
-        partial(check_dexter, address),
+        Sequences(
+            settings.sessions_dir if settings.record_sessions else None,
+            settings.session_idle_s,
+            settings.summary,
+        ),
+        (
+            lambda: f"Микрофон — {settings.listen_shortcut.upper()}. Остановить — Esc дважды."
+        ) if sys.platform == "win32" and address is None else partial(check_dexter, address),
     )
     app.start()
     qt.aboutToQuit.connect(app.quit)
     exit_code = qt.exec()
     panel.close()
-    instance.close()
-    sys.exit(exit_code)
+    return exit_code

@@ -1,3 +1,4 @@
+// Modified for the Windows fork: always render untrusted text literally.
 import QtQuick
 
 Window {
@@ -27,6 +28,7 @@ Window {
 
         Text {
             id: label
+            textFormat: Text.PlainText
             objectName: "captionText"
             x: root.padX
             y: root.padY

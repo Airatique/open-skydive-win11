@@ -4,7 +4,7 @@ import json
 import os
 import queue
 import subprocess
-import sys
+import sys  # Modified for Windows 11 platform tests.
 import threading
 import time
 from dataclasses import dataclass
@@ -23,7 +23,7 @@ from vla_client.session import PointerHow
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import open_skydive.app as app_module
-from open_skydive.adapters.mac import InputMonitoringMissing
+from open_skydive.app import InputMonitoringMissing
 from open_skydive.agent.conversation import Conversation
 from open_skydive.agent.model import Model, Verdict
 from open_skydive.agent.reply import load_prompt, reply_schema
@@ -456,7 +456,7 @@ def test_start_shows_the_model_and_where_data_goes_before_any_task(rig):
     assert kind == "set_model"
     assert "demo-model" in text
     assert "https://models.example.com/v1" in text
-    assert "Audio stays on this Mac" in text
+    assert "Audio stays on this computer" in text
     assert rig.panel.calls[1:] == ["mac.place", "show", "mac.start"]
     assert rig.mac.guarded_panel is rig.panel.input_window
     rig.mac.panel_mouse_failed("The panel stopped taking your clicks: tap gone")
@@ -654,6 +654,7 @@ def test_the_tray_quit_item_quits(rig):
     assert rig.tray.closed == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS open -t")
 def test_the_tray_settings_item_opens_the_env_file_in_the_default_text_editor(rig, monkeypatch):
     calls = []
     monkeypatch.setattr(
@@ -665,6 +666,7 @@ def test_the_tray_settings_item_opens_the_env_file_in_the_default_text_editor(ri
     assert calls == [["open", "-t", str(Path(".env").resolve())]]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS open -t")
 def test_a_settings_file_that_does_not_open_shows_a_notice(rig, monkeypatch):
     def refuse(command, **kwargs):
         raise subprocess.CalledProcessError(1, command, stderr="The file does not exist.\n")
@@ -2161,6 +2163,7 @@ def test_a_spoken_correction_keeps_the_request_in_flight_and_keeps_the_order(bui
     assert second.index("Make them blue.") < second.index("Actually, green.")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS permission dialog")
 def test_startup_asks_for_every_permission_and_names_all_missing_ones(rig):
     rig.mac.missing = ["Screen Recording", "Accessibility", "Input Monitoring"]
     rig.microphone.missing = ["Microphone"]
@@ -2182,7 +2185,7 @@ def test_startup_with_every_permission_asks_once_and_starts(rig):
     rig.app.start()
 
     assert rig.mac.permission_requests == 1
-    assert rig.microphone.permission_requests == 1
+    assert rig.microphone.permission_requests == (0 if sys.platform == "win32" else 1)
     assert "mac.start" in rig.panel.calls
     assert rig.panel.notices == []
 

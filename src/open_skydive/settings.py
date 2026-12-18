@@ -1,3 +1,5 @@
+# Modified for Windows 11 speech and recording defaults.
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,8 @@ from open_skydive.agent.model import RESERVED_MODEL_PARAMS
 from open_skydive.voice.backends import SpeechBackend
 
 OPENAI_SCHEMES = ("http", "https")
+VOSK_MODEL = "models/vosk-model-small-ru-0.22"
+WINDOWS = sys.platform == "win32"
 RISING_PAUSES = ("pause_snapshot_ms", "end_pause_ms")
 
 
@@ -40,7 +44,7 @@ class Settings(BaseSettings):
         frozen=True,
         extra="ignore",
         env_file=".env",
-        env_file_encoding="utf-8",
+        env_file_encoding="utf-8-sig",
         env_ignore_empty=True,
     )
 
@@ -60,8 +64,9 @@ class Settings(BaseSettings):
     dexter_pointer_timeout_s: float = Field(2.0, gt=0, le=MAX_POINTER_TIMEOUT_S)
     wait_still_s: float = Field(1.0, gt=0)
     dexter_api_key: SecretStr | None = None
-    speech_backend: SpeechBackend = "parakeet"
-    speech_model: str = "mlx-community/parakeet-tdt-0.6b-v2"
+    speech_backend: SpeechBackend = "vosk" if WINDOWS else "parakeet"
+    speech_model: str = VOSK_MODEL if WINDOWS else "mlx-community/parakeet-tdt-0.6b-v2"
+    record_sessions: bool = not WINDOWS
     listen_shortcut: str = "alt_r"
     snapshot_interval_ms: PositiveInt = 300
     pause_snapshot_ms: PositiveInt = 90
